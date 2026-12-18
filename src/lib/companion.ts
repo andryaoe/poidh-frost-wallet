@@ -7,6 +7,7 @@ import {
   parseGwei,
   type Address,
   type Hex,
+  type TransactionReceipt,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { base } from "viem/chains";
@@ -45,6 +46,41 @@ export interface TrackedBounty {
   fundTxHash: Hex;
   createTxHash: Hex;
   createdAt: number;
+}
+
+function extractBountyIdFromReceipt(receipt: TransactionReceipt): bigint {
+  for (const log of receipt.logs) {
+    if (log.address.toLowerCase() === POIDH_BASE.poidhV3.toLowerCase()) {
+      try {
+        const decoded = decodeEventLog({
+          abi: POIDH_V3_ABI,
+          data: log.data,
+          topics: log.topics,
+        });
+        if (decoded.eventName === "BountyCreated") {
+          return decoded.args.bountyId;
+        }
+      } catch {
+        // fallback jika event topic[1] adalah indexed bountyId
+        if (log.topics.length >= 3 && log.topics[1]) {
+          try {
+            return BigInt(log.topics[1]);
+          } catch {}
+        }
+      }
+    }
+    try {
+      const decoded7702 = decodeEventLog({
+        abi: DELEGATE_7702_ABI,
+        data: log.data,
+        topics: log.topics,
+      });
+      if (decoded7702.eventName === "BountyInitializedAndCreated") {
+        return decoded7702.args.bountyId;
+      }
+    } catch {}
+  }
+  return 0n;
 }
 
 function recordKnownOperator(smartWallet: Address, operatorAddress: Address) {
@@ -219,28 +255,18 @@ export async function createBountyViaEip7702Bridge(params: {
       timeout: 45_000,
     });
 
-    let bountyId = 0n;
-    for (const log of receipt.logs) {
-      if (log.address.toLowerCase() !== POIDH_BASE.poidhV3.toLowerCase()) continue;
-      try {
-        const decoded = decodeEventLog({
-          abi: POIDH_V3_ABI,
-          data: log.data,
-          topics: log.topics,
-        });
-        if (decoded.eventName === "BountyCreated") {
-          bountyId = decoded.args.id;
-          break;
-        }
-      } catch {
-        // skip
-      }
+    if (receipt.status !== "success") {
+      throw new Error(`EIP-7702 bounty transaction reverted on-chain (Tx: ${txHash}).`);
+    }
+
+    const bountyId = extractBountyIdFromReceipt(receipt);
+    if (bountyId === 0n) {
+      throw new Error(`BountyCreated event not found in Tx ${txHash}. Check BaseScan.`);
     }
 
     return { txHash, bountyId, used7702: true };
   } catch (err) {
     const msg = err instanceof Error ? err.message.toLowerCase() : "";
-    // Fallback jika node menolak Type-4 tx
     if (msg.includes("type") || msg.includes("authorization") || msg.includes("unsupported")) {
       params.onStatus?.("2/2 Fallback: creating via Companion EOA...");
       const txHash = await wallet.writeContract({
@@ -256,20 +282,12 @@ export async function createBountyViaEip7702Bridge(params: {
         pollingInterval: 2_000,
         timeout: 45_000,
       });
-      let bountyId = 0n;
-      for (const log of receipt.logs) {
-        if (log.address.toLowerCase() !== POIDH_BASE.poidhV3.toLowerCase()) continue;
-        try {
-          const decoded = decodeEventLog({
-            abi: POIDH_V3_ABI,
-            data: log.data,
-            topics: log.topics,
-          });
-          if (decoded.eventName === "BountyCreated") {
-            bountyId = decoded.args.id;
-            break;
-          }
-        } catch {}
+      if (receipt.status !== "success") {
+        throw new Error(`PoidhV3 creation transaction reverted (Tx: ${txHash}).`);
+      }
+      const bountyId = extractBountyIdFromReceipt(receipt);
+      if (bountyId === 0n) {
+        throw new Error(`BountyCreated event not found in Tx ${txHash}.`);
       }
       return { txHash, bountyId, used7702: false };
     }
@@ -294,12 +312,15 @@ export async function upgradeLegacyOperatorTo7702(
     gas: 160_000n,
     authorizationList: [authorization],
   });
-  await basePublicClient.waitForTransactionReceipt({
+  const receipt = await basePublicClient.waitForTransactionReceipt({
     hash: txHash,
     confirmations: 1,
     pollingInterval: 2_000,
     timeout: 35_000,
   });
+  if (receipt.status !== "success") {
+    throw new Error(`EIP-7702 upgrade reverted (Tx: ${txHash}).`);
+  }
   return txHash;
 }
 
@@ -348,12 +369,15 @@ export async function sweepCompanionEthToSmartWallet(
     maxPriorityFeePerGas,
   });
 
-  await basePublicClient.waitForTransactionReceipt({
+  const receipt = await basePublicClient.waitForTransactionReceipt({
     hash: txHash,
     confirmations: 1,
     pollingInterval: 2_000,
     timeout: 35_000,
   });
+  if (receipt.status !== "success") {
+    throw new Error(`Sweep transaction reverted (Tx: ${txHash}).`);
+  }
 
   return { txHash, sweptEth: Number(formatEther(sendAmount)).toFixed(6) };
 }

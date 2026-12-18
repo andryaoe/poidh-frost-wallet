@@ -137,12 +137,10 @@ export const POIDH_V3_ABI = [
     type: "event",
     name: "BountyCreated",
     inputs: [
-      { name: "id", type: "uint256", indexed: true },
+      { name: "bountyId", type: "uint256", indexed: true },
       { name: "issuer", type: "address", indexed: true },
       { name: "name", type: "string", indexed: false },
-      { name: "description", type: "string", indexed: false },
       { name: "amount", type: "uint256", indexed: false },
-      { name: "createdAt", type: "uint256", indexed: false },
     ],
   },
 ] as const;

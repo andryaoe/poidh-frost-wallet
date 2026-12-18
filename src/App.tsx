@@ -114,7 +114,7 @@ export default function App() {
               topics: log.topics,
             });
             if (decoded.eventName === "BountyCreated") {
-              bountyId = decoded.args.id;
+              bountyId = decoded.args.bountyId;
               break;
             }
           } catch {}
