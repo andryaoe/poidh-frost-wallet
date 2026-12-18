@@ -15,6 +15,7 @@ import {
   type WalletStrategy,
 } from "../lib/companion";
 import { POIDH_BASE } from "../lib/poidh";
+import { hasWalletConnect } from "../lib/wagmiConfig";
 
 export interface ActiveWalletState {
   address: Address;
@@ -217,7 +218,8 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
 
   if (!activeAddress) {
     const coinbaseConn = connectors.find((c) => c.id.toLowerCase().includes("coinbase"));
-    const otherConns = connectors.filter((c) => !c.id.toLowerCase().includes("coinbase"));
+    const wcConn = connectors.find((c) => c.id.toLowerCase().includes("walletconnect"));
+    const otherConns = connectors.filter((c) => !c.id.toLowerCase().includes("coinbase") && !c.id.toLowerCase().includes("walletconnect"));
 
     return (
       <>
@@ -287,6 +289,28 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
                     </div>
                     <span className="text-[10px] text-blue-300">Passkey</span>
                   </button>
+                )}
+
+                {wcConn && (
+                  <button
+                    type="button"
+                    onClick={() => handleConnectConnector(wcConn)}
+                    className="flex w-full items-center justify-between rounded-2xl border border-sky-400/25 bg-sky-500/15 px-3.5 py-3 text-left text-xs font-semibold text-white hover:bg-sky-500/25"
+                  >
+                    <div>
+                      <div>🔗 WalletConnect (QR / Mobile)</div>
+                      <div className="mt-0.5 text-[10px] font-normal text-sky-200/80">
+                        Safe Wallet, Rainbow, Ambire, MetaMask Mobile
+                      </div>
+                    </div>
+                    <span className="text-[10px] text-sky-300">QR</span>
+                  </button>
+                )}
+
+                {!hasWalletConnect && (
+                  <div className="rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[10px] text-slate-400">
+                    Add <span className="font-mono text-slate-200">VITE_WALLETCONNECT_PROJECT_ID</span> in Vercel env to enable WalletConnect QR.
+                  </div>
                 )}
 
                 {otherConns.map((conn) => (
