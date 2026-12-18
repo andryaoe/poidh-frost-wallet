@@ -13,7 +13,7 @@ interface Skater {
   y: number;
   vx: number;
   vy: number;
-  team: "blue" | "red";
+  team: "light" | "dark";
   facing: 1 | -1;
   phase: number;
 }
@@ -33,6 +33,7 @@ interface Snow {
   vy: number;
   vx: number;
   alpha: number;
+  blur: boolean;
 }
 
 export default function FrostedDraftInput({
@@ -71,7 +72,8 @@ export default function FrostedDraftInput({
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.imageSmoothingEnabled = false;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
     };
     resize();
 
@@ -79,76 +81,180 @@ export default function FrostedDraftInput({
     observer.observe(container);
 
     const skaters: Skater[] = [
-      { x: width * 0.34, y: height * 0.55, vx: 0.75, vy: 0.25, team: "blue", facing: 1, phase: 0 },
-      { x: width * 0.46, y: height * 0.42, vx: -0.65, vy: 0.35, team: "blue", facing: -1, phase: 1.5 },
-      { x: width * 0.56, y: height * 0.62, vx: 0.7, vy: -0.3, team: "red", facing: 1, phase: 2.3 },
-      { x: width * 0.66, y: height * 0.45, vx: -0.8, vy: -0.25, team: "red", facing: -1, phase: 0.8 },
+      { x: width * 0.36, y: height * 0.56, vx: 0.7, vy: 0.22, team: "light", facing: 1, phase: 0 },
+      { x: width * 0.45, y: height * 0.42, vx: -0.6, vy: 0.3, team: "light", facing: -1, phase: 1.4 },
+      { x: width * 0.56, y: height * 0.62, vx: 0.65, vy: -0.28, team: "dark", facing: 1, phase: 2.2 },
+      { x: width * 0.65, y: height * 0.46, vx: -0.75, vy: -0.2, team: "dark", facing: -1, phase: 0.7 },
     ];
 
-    const puck = { x: width * 0.5, y: height * 0.54, vx: 1.4, vy: 0.7, goalFlash: 0 };
+    const puck = { x: width * 0.5, y: height * 0.54, vx: 1.35, vy: 0.65, goalFlash: 0 };
     const trails: Trail[] = [];
-    const snows: Snow[] = Array.from({ length: 26 }, () => ({
+    const snows: Snow[] = Array.from({ length: 30 }, (_, idx) => ({
       x: Math.random() * width,
       y: Math.random() * height,
-      r: Math.random() > 0.5 ? 2 : 1.5,
-      vy: 0.25 + Math.random() * 0.45,
+      r: idx % 3 === 0 ? 3.2 : 1.4 + Math.random() * 1.2,
+      vy: 0.18 + Math.random() * 0.38,
       vx: -0.15 + Math.random() * 0.3,
-      alpha: 0.25 + Math.random() * 0.55,
+      alpha: 0.2 + Math.random() * 0.55,
+      blur: idx % 3 === 0,
     }));
 
-    const drawGoal = (gx: number, gy: number, isRight: boolean) => {
+    const drawIsometricGoal = (gx: number, gy: number, isRight: boolean) => {
       const dir = isRight ? -1 : 1;
-      ctx.fillStyle = "rgba(226, 232, 240, 0.22)";
-      ctx.fillRect(gx - dir * 10, gy - 10, dir * 10, 18);
-      ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+      ctx.save();
+
+      // Bayangan gawang di es
+      ctx.fillStyle = "rgba(4, 12, 24, 0.38)";
+      ctx.beginPath();
+      ctx.ellipse(gx - dir * 5, gy + 10, 14, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Jaring belakang 3D lembut
+      const netGrad = ctx.createLinearGradient(gx - dir * 13, gy - 12, gx + dir * 2, gy + 9);
+      netGrad.addColorStop(0, "rgba(226, 232, 240, 0.14)");
+      netGrad.addColorStop(1, "rgba(248, 250, 252, 0.34)");
+      ctx.fillStyle = netGrad;
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - 13);
+      ctx.lineTo(gx - dir * 12, gy - 9);
+      ctx.lineTo(gx - dir * 11, gy + 9);
+      ctx.lineTo(gx + dir * 2, gy + 10);
+      ctx.closePath();
+      ctx.fill();
+
+      // Garis jaring diagonal halus
+      ctx.strokeStyle = "rgba(241, 245, 249, 0.28)";
+      ctx.lineWidth = 0.8;
       for (let i = -8; i <= 6; i += 4) {
-        ctx.fillRect(gx - dir * 9, gy + i, dir * 8, 1);
+        ctx.beginPath();
+        ctx.moveTo(gx - dir * 11, gy + i);
+        ctx.lineTo(gx + dir * 1, gy + i + 2);
+        ctx.stroke();
       }
-      ctx.fillStyle = "#ef4444";
-      ctx.fillRect(gx, gy - 12, 3, 20);
-      ctx.fillRect(gx - dir * 10, gy - 12, dir * 12, 3);
-      ctx.fillStyle = "#f8fafc";
-      ctx.fillRect(gx, gy - 7, 3, 4);
-      ctx.fillRect(gx, gy + 1, 3, 4);
+
+      // Frame tiang gawang merah-putih halus
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.strokeStyle = "#dc2626";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(gx - dir * 10, gy + 8);
+      ctx.lineTo(gx - dir * 10, gy - 9);
+      ctx.lineTo(gx + dir * 2, gy - 12);
+      ctx.lineTo(gx + dir * 2, gy + 9);
+      ctx.stroke();
+
+      // Aksen putih di tiang depan
+      ctx.strokeStyle = "#f8fafc";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(gx + dir * 2, gy - 11);
+      ctx.lineTo(gx + dir * 2, gy + 8);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
     };
 
-    const drawSkater = (
+    const drawSmoothSkater = (
       x: number,
       y: number,
-      team: "blue" | "red",
+      team: "light" | "dark",
       facing: 1 | -1,
       phase: number,
       isGoalie = false
     ) => {
-      const bob = Math.round(Math.sin(phase) * 1);
-      const sx = Math.round(x);
-      const sy = Math.round(y) + bob;
-      const jersey = team === "blue" ? "#3b82f6" : "#ef4444";
-      const trim = team === "blue" ? "#93c5fd" : "#fca5a5";
+      const bob = Math.sin(phase) * 1.1;
+      const lean = facing * 0.08;
+      ctx.save();
+      ctx.translate(x, y + bob);
+      ctx.rotate(lean);
 
-      ctx.fillStyle = "rgba(15, 23, 42, 0.45)";
-      ctx.fillRect(sx - 5, sy + 7 - bob, 10, 3);
-      ctx.fillStyle = "#cbd5e1";
-      ctx.fillRect(sx - 4, sy + 6, 3, 2);
-      ctx.fillRect(sx + 1, sy + 6, 3, 2);
+      // Bayangan lembut di es
+      ctx.fillStyle = "rgba(4, 10, 22, 0.45)";
+      ctx.beginPath();
+      ctx.ellipse(0, 9 - bob, 7.5, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Sepatu seluncur (halus & rounded)
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(-4, 8);
+      ctx.lineTo(-1, 8);
+      ctx.moveTo(1, 8);
+      ctx.lineTo(4, 8);
+      ctx.stroke();
+
+      // Kaki / celana
       ctx.fillStyle = "#1e293b";
-      ctx.fillRect(sx - 4, sy + 3, 8, 3);
-      ctx.fillStyle = jersey;
-      ctx.fillRect(sx - 5, sy - 3, 10, 6);
-      ctx.fillStyle = trim;
-      ctx.fillRect(sx - 5, sy + 1, 10, 2);
-      ctx.fillStyle = "#fed7aa";
-      ctx.fillRect(sx - 3, sy - 8, 6, 5);
-      ctx.fillStyle = isGoalie ? "#f8fafc" : jersey;
-      ctx.fillRect(sx - 4, sy - 10, 8, 3);
-      ctx.fillStyle = "#d97706";
-      ctx.fillRect(sx + facing * 4, sy - 1, 2, 7);
-      ctx.fillStyle = "#0f172a";
-      ctx.fillRect(sx + facing * 4, sy + 6, facing * 5, 2);
+      ctx.beginPath();
+      ctx.roundRect(-4.5, 2.5, 9, 5, 2);
+      ctx.fill();
+
+      // Torso / Jersey 3D-shaded
+      const bodyGrad = ctx.createLinearGradient(-5, -5, 5, 4);
+      if (team === "light") {
+        bodyGrad.addColorStop(0, "#f8fafc");
+        bodyGrad.addColorStop(1, "#cbd5e1");
+      } else {
+        bodyGrad.addColorStop(0, "#38bdf8");
+        bodyGrad.addColorStop(1, "#1e3a5f");
+      }
+      ctx.fillStyle = bodyGrad;
+      ctx.beginPath();
+      ctx.roundRect(-5.5, -5, 11, 8.5, 3.5);
+      ctx.fill();
+
+      // Strip jersey
+      ctx.fillStyle = team === "light" ? "#ef4444" : "#f97316";
+      ctx.fillRect(-5, -0.5, 10, 2);
+
+      // Tongkat hoki miring + blade
+      ctx.strokeStyle = "#b45309";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(facing * 3.5, -1);
+      ctx.lineTo(facing * 6.5, 7.5);
+      ctx.stroke();
+      ctx.strokeStyle = "#0f172a";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(facing * 6.5, 7.5);
+      ctx.lineTo(facing * 10.5, 7.8);
+      ctx.stroke();
+
+      // Kepala chibi lembut
+      const headGrad = ctx.createRadialGradient(-1, -9, 1, 0, -8.5, 5.5);
+      headGrad.addColorStop(0, "#ffedd5");
+      headGrad.addColorStop(1, "#fdba74");
+      ctx.fillStyle = headGrad;
+      ctx.beginPath();
+      ctx.arc(0, -8.5, 4.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Helm 3D rounded
+      ctx.fillStyle = isGoalie ? "#f8fafc" : team === "light" ? "#dc2626" : "#0f172a";
+      ctx.beginPath();
+      ctx.arc(0, -9.8, 4.6, Math.PI, Math.PI * 2);
+      ctx.lineTo(4.6, -8.8);
+      ctx.lineTo(-4.6, -8.8);
+      ctx.closePath();
+      ctx.fill();
+
+      // Visor / mata
+      ctx.fillStyle = "rgba(15, 23, 42, 0.75)";
+      ctx.beginPath();
+      ctx.roundRect(facing > 0 ? 0.4 : -3.4, -9.2, 3, 1.5, 0.7);
+      ctx.fill();
+
+      ctx.restore();
     };
 
-    const drawCornerFrost = () => {
-      const grad = ctx.createRadialGradient(
+    const drawFrostEdges = () => {
+      // Vignette dingin di sekeliling bingkai
+      const vig = ctx.createRadialGradient(
         width / 2,
         height / 2,
         Math.min(width, height) * 0.25,
@@ -156,84 +262,100 @@ export default function FrostedDraftInput({
         height / 2,
         Math.max(width, height) * 0.72
       );
-      grad.addColorStop(0, "rgba(148, 197, 255, 0.02)");
-      grad.addColorStop(1, "rgba(186, 230, 253, 0.24)");
-      ctx.fillStyle = grad;
+      vig.addColorStop(0, "rgba(186, 230, 253, 0.0)");
+      vig.addColorStop(0.75, "rgba(186, 230, 253, 0.08)");
+      vig.addColorStop(1, "rgba(224, 242, 254, 0.30)");
+      ctx.fillStyle = vig;
       ctx.fillRect(0, 0, width, height);
 
-      ctx.strokeStyle = "rgba(224, 242, 254, 0.36)";
-      ctx.lineWidth = 1;
-      const corners = [
+      // Cabang kristal es halus di 4 sudut
+      ctx.save();
+      ctx.strokeStyle = "rgba(224, 242, 254, 0.42)";
+      ctx.lineCap = "round";
+      const corners: [number, number, number, number][] = [
         [0, 0, 1, 1],
         [width, 0, -1, 1],
         [0, height, 1, -1],
         [width, height, -1, -1],
       ];
       for (const [cx, cy, dx, dy] of corners) {
+        ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(cx, cy + dy * 18);
-        ctx.lineTo(cx + dx * 22, cy + dy * 10);
-        ctx.lineTo(cx + dx * 36, cy + dy * 16);
-        ctx.moveTo(cx + dx * 22, cy + dy * 10);
-        ctx.lineTo(cx + dx * 28, cy + dy * 2);
-        ctx.moveTo(cx + dx * 12, cy);
-        ctx.lineTo(cx + dx * 18, cy + dy * 24);
+        ctx.quadraticCurveTo(cx + dx * 16, cy + dy * 12, cx + dx * 38, cy + dy * 18);
+        ctx.moveTo(cx + dx * 14, cy);
+        ctx.quadraticCurveTo(cx + dx * 18, cy + dy * 16, cx + dx * 28, cy + dy * 30);
+        ctx.moveTo(cx + dx * 24, cy + dy * 14);
+        ctx.lineTo(cx + dx * 34, cy + dy * 5);
         ctx.stroke();
       }
+      ctx.restore();
     };
 
     let t = 0;
     const render = () => {
-      t += 0.08;
+      t += 0.075;
       ctx.clearRect(0, 0, width, height);
 
-      ctx.fillStyle = "rgba(13, 27, 48, 0.86)";
+      // Latar biru es kaca transparan
+      const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+      bgGrad.addColorStop(0, "rgba(12, 26, 46, 0.88)");
+      bgGrad.addColorStop(0.5, "rgba(16, 36, 62, 0.84)");
+      bgGrad.addColorStop(1, "rgba(10, 22, 38, 0.90)");
+      ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, width, height);
 
-      ctx.strokeStyle = "rgba(147, 197, 253, 0.14)";
+      // Garis lapangan rink halus
+      ctx.strokeStyle = "rgba(186, 230, 253, 0.12)";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(width / 2, 10);
       ctx.lineTo(width / 2, height - 10);
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(width / 2, height / 2, Math.min(24, height * 0.24), 0, Math.PI * 2);
+      ctx.ellipse(width / 2, height * 0.54, 28, 15, 0, 0, Math.PI * 2);
       ctx.stroke();
 
+      // Jejak goresan es halus
+      ctx.lineCap = "round";
       for (let i = trails.length - 1; i >= 0; i--) {
         const tr = trails[i];
-        tr.alpha -= 0.008;
+        tr.alpha -= 0.006;
         if (tr.alpha <= 0) {
           trails.splice(i, 1);
           continue;
         }
         ctx.strokeStyle = `rgba(224, 242, 254, ${tr.alpha.toFixed(3)})`;
-        ctx.lineWidth = 1;
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(tr.x1, tr.y1);
         ctx.lineTo(tr.x2, tr.y2);
         ctx.stroke();
       }
 
-      const minX = 46;
-      const maxX = Math.max(minX + 60, width - 46);
-      const minY = 24;
+      const minX = 54;
+      const maxX = Math.max(minX + 60, width - 54);
+      const minY = 26;
       const maxY = Math.max(minY + 30, height - 20);
 
       for (const s of skaters) {
         const prevX = s.x;
         const prevY = s.y;
-        s.vx += Math.sign(puck.x - s.x) * 0.025;
-        s.vy += Math.sign(puck.y - s.y) * 0.015;
+        const targetVx = Math.sign(puck.x - s.x) * 0.95;
+        const targetVy = Math.sign(puck.y - s.y) * 0.45;
+        s.vx += (targetVx - s.vx) * 0.03;
+        s.vy += (targetVy - s.vy) * 0.03;
+
         const speed = Math.hypot(s.vx, s.vy);
-        if (speed > 1.25) {
-          s.vx = (s.vx / speed) * 1.25;
-          s.vy = (s.vy / speed) * 1.25;
+        if (speed > 1.15) {
+          s.vx = (s.vx / speed) * 1.15;
+          s.vy = (s.vy / speed) * 1.15;
         }
+
         s.x += s.vx;
         s.y += s.vy;
-        s.phase += 0.22;
-        if (Math.abs(s.vx) > 0.05) s.facing = s.vx >= 0 ? 1 : -1;
+        s.phase += 0.18;
+        if (Math.abs(s.vx) > 0.04) s.facing = s.vx >= 0 ? 1 : -1;
 
         if (s.x < minX || s.x > maxX) {
           s.vx *= -1;
@@ -243,13 +365,13 @@ export default function FrostedDraftInput({
           s.vy *= -1;
           s.y = Math.max(minY, Math.min(maxY, s.y));
         }
-        if (Math.random() < 0.45) {
-          trails.push({ x1: prevX, y1: prevY + 7, x2: s.x, y2: s.y + 7, alpha: 0.32 });
+        if (Math.random() < 0.4) {
+          trails.push({ x1: prevX, y1: prevY + 8, x2: s.x, y2: s.y + 8, alpha: 0.28 });
         }
-        if (Math.hypot(puck.x - s.x, puck.y - s.y) < 13) {
-          const targetX = s.team === "blue" ? maxX : minX;
-          puck.vx = (targetX > puck.x ? 1 : -1) * (1.8 + Math.random() * 0.8);
-          puck.vy = (Math.random() - 0.5) * 1.8;
+        if (Math.hypot(puck.x - s.x, puck.y - s.y) < 14) {
+          const aimX = s.team === "light" ? maxX : minX;
+          puck.vx = (aimX > puck.x ? 1 : -1) * (1.7 + Math.random() * 0.7);
+          puck.vy = (Math.random() - 0.5) * 1.4;
         }
       }
 
@@ -257,61 +379,81 @@ export default function FrostedDraftInput({
       puck.y += puck.vy;
       puck.vx *= 0.992;
       puck.vy *= 0.992;
-      if (Math.hypot(puck.vx, puck.vy) < 0.4) {
-        puck.vx += (Math.random() - 0.5) * 0.6;
-        puck.vy += (Math.random() - 0.5) * 0.5;
+      if (Math.hypot(puck.vx, puck.vy) < 0.35) {
+        puck.vx += (Math.random() - 0.5) * 0.5;
+        puck.vy += (Math.random() - 0.5) * 0.4;
       }
       if (puck.y < minY || puck.y > maxY) {
         puck.vy *= -1;
         puck.y = Math.max(minY, Math.min(maxY, puck.y));
       }
 
-      const goalY = height * 0.52;
-      if (puck.x < 34 || puck.x > width - 34) {
-        if (Math.abs(puck.y - goalY) < 14) {
+      const goalY = height * 0.54;
+      if (puck.x < 40 || puck.x > width - 40) {
+        if (Math.abs(puck.y - goalY) < 13) {
           puck.goalFlash = 24;
           puck.x = width / 2;
-          puck.y = height / 2;
-          puck.vx = (Math.random() > 0.5 ? 1 : -1) * 1.4;
-          puck.vy = (Math.random() - 0.5) * 1.2;
+          puck.y = height * 0.54;
+          puck.vx = (Math.random() > 0.5 ? 1 : -1) * 1.3;
+          puck.vy = (Math.random() - 0.5) * 1.0;
         } else {
           puck.vx *= -1;
-          puck.x = Math.max(36, Math.min(width - 36, puck.x));
+          puck.x = Math.max(42, Math.min(width - 42, puck.x));
         }
       }
 
-      drawGoal(24, goalY, false);
-      drawGoal(width - 24, goalY, true);
-      drawSkater(34, goalY + Math.sin(t * 0.9) * 5, "blue", 1, t, true);
-      drawSkater(width - 34, goalY + Math.cos(t * 0.9) * 5, "red", -1, t + 1, true);
+      // Gawang & kiper kiri-kanan
+      drawIsometricGoal(28, goalY, false);
+      drawIsometricGoal(width - 28, goalY, true);
+      drawSmoothSkater(39, goalY + Math.sin(t * 0.85) * 4.5, "light", 1, t, true);
+      drawSmoothSkater(width - 39, goalY + Math.cos(t * 0.85) * 4.5, "dark", -1, t + 1, true);
 
+      // Pemain diurutkan berdasarkan posisi Y untuk kedalaman 3D
       [...skaters]
         .sort((a, b) => a.y - b.y)
-        .forEach((s) => drawSkater(s.x, s.y, s.team, s.facing, s.phase));
+        .forEach((s) => drawSmoothSkater(s.x, s.y, s.team, s.facing, s.phase));
 
+      // Puck halus
       ctx.fillStyle = "#020617";
-      ctx.fillRect(Math.round(puck.x) - 2, Math.round(puck.y) - 1, 4, 2);
+      ctx.beginPath();
+      ctx.ellipse(puck.x, puck.y + 1, 3.2, 1.8, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.fillStyle = "#e2e8f0";
-      ctx.fillRect(Math.round(puck.x) - 2, Math.round(puck.y) - 2, 4, 1);
+      ctx.beginPath();
+      ctx.ellipse(puck.x, puck.y, 3, 1.4, 0, 0, Math.PI * 2);
+      ctx.fill();
 
       if (puck.goalFlash > 0) {
         puck.goalFlash--;
-        ctx.fillStyle = `rgba(96, 165, 250, ${(puck.goalFlash / 24) * 0.25})`;
+        ctx.fillStyle = `rgba(125, 211, 252, ${(puck.goalFlash / 24) * 0.22})`;
         ctx.fillRect(0, 0, width, height);
       }
 
+      // Partikel salju + bokeh halus
       for (const fl of snows) {
         fl.y += fl.vy;
         fl.x += fl.vx;
-        if (fl.y > height) {
-          fl.y = -2;
+        if (fl.y > height + 4) {
+          fl.y = -4;
           fl.x = Math.random() * width;
         }
-        ctx.fillStyle = `rgba(224, 242, 254, ${fl.alpha})`;
-        ctx.fillRect(Math.round(fl.x), Math.round(fl.y), fl.r, fl.r);
+        if (fl.blur) {
+          const g = ctx.createRadialGradient(fl.x, fl.y, 0, fl.x, fl.y, fl.r);
+          g.addColorStop(0, `rgba(224, 242, 254, ${fl.alpha * 0.55})`);
+          g.addColorStop(1, "rgba(224, 242, 254, 0)");
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(fl.x, fl.y, fl.r, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = `rgba(240, 249, 255, ${fl.alpha})`;
+          ctx.beginPath();
+          ctx.arc(fl.x, fl.y, fl.r * 0.65, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
-      drawCornerFrost();
+      drawFrostEdges();
       animId = requestAnimationFrame(render);
     };
 
@@ -342,8 +484,8 @@ export default function FrostedDraftInput({
         ref={containerRef}
         className={`relative h-24 w-full overflow-hidden rounded-2xl border transition-all duration-300 ${
           isFocused
-            ? "border-blue-400 bg-slate-900/95 shadow-[0_0_24px_rgba(59,130,246,0.28)]"
-            : "border-sky-300/30 bg-slate-900/80 shadow-[0_0_18px_rgba(125,211,252,0.12)]"
+            ? "border-[#c8f53b] bg-slate-900/95 shadow-[0_0_24px_rgba(200,245,59,0.2)]"
+            : "border-sky-300/35 bg-slate-900/80 shadow-[0_0_20px_rgba(125,211,252,0.16)]"
         }`}
       >
         <div className="flex h-full items-center gap-2 px-3.5">
@@ -366,7 +508,7 @@ export default function FrostedDraftInput({
               type="button"
               disabled={loading}
               onClick={() => onSubmit?.()}
-              className="shrink-0 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-blue-500 disabled:opacity-50"
+              className="shrink-0 rounded-xl bg-[#c8f53b] px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:brightness-105 disabled:opacity-50"
             >
               {loading ? "Loading..." : "Load Draft"}
             </button>
@@ -379,8 +521,8 @@ export default function FrostedDraftInput({
             className="absolute inset-0 cursor-text"
           >
             <canvas ref={canvasRef} className="h-full w-full" />
-            <div className="pointer-events-none absolute inset-0 flex items-center px-4">
-              <span className="select-none text-xs font-medium text-sky-100/50 sm:text-sm">
+            <div className="pointer-events-none absolute inset-0 flex items-center px-5">
+              <span className="select-none text-xs font-medium text-sky-100/45 sm:text-sm">
                 Tap &amp; paste poidh.xyz/d/... draft URL
               </span>
             </div>

@@ -369,3 +369,117 @@ export async function legacyCancelAndRefund(params: {
   await basePublicClient.waitForTransactionReceipt({ hash: withdrawTxHash, pollingInterval: 2_000 });
   return { cancelTxHash, withdrawTxHash };
 }
+
+export interface SmartWalletNftItem {
+  tokenId: string;
+  name: string;
+  description: string;
+  imageUrl: string | null;
+}
+
+export async function fetchSmartWalletNfts(
+  smartWallet: Address
+): Promise<{ balance: number; nfts: SmartWalletNftItem[] }> {
+  const balanceRaw = await basePublicClient
+    .readContract({
+      address: POIDH_BASE.claimNft,
+      abi: POIDH_NFT_ABI,
+      functionName: "balanceOf",
+      args: [smartWallet],
+    })
+    .catch(() => 0n);
+
+  const tokenIdSet = new Set<string>();
+
+  // 1. Scan Transfer(to = smartWallet) pada ~9.500 blok terbaru Base
+  try {
+    const latest = await basePublicClient.getBlockNumber();
+    const fromBlock = latest > 9_500n ? latest - 9_500n : 0n;
+    const logs = await basePublicClient.getLogs({
+      address: POIDH_BASE.claimNft,
+      event: {
+        type: "event",
+        name: "Transfer",
+        inputs: [
+          { name: "from", type: "address", indexed: true },
+          { name: "to", type: "address", indexed: true },
+          { name: "tokenId", type: "uint256", indexed: true },
+        ],
+      },
+      args: { to: smartWallet },
+      fromBlock,
+      toBlock: latest,
+    });
+    for (const log of logs) {
+      if (log.args.tokenId !== undefined) tokenIdSet.add(log.args.tokenId.toString());
+    }
+  } catch {
+    // Abaikan jika public RPC membatasi getLogs
+  }
+
+  // 2. Cek juga dari tracked/managed bounties di Smart Wallet ini
+  for (const t of getTrackedBounties(smartWallet)) {
+    if (!t.bountyId || t.bountyId === "0") continue;
+    try {
+      const b = await basePublicClient.readContract({
+        address: POIDH_BASE.poidhV3,
+        abi: POIDH_V3_ABI,
+        functionName: "bounties",
+        args: [BigInt(t.bountyId)],
+      });
+      if (b[7] > 0n) tokenIdSet.add(b[7].toString());
+    } catch {}
+  }
+
+  const nfts: SmartWalletNftItem[] = [];
+  for (const tidStr of [...tokenIdSet]) {
+    const tid = BigInt(tidStr);
+    const holder = await fetchNftOwner(tid);
+    if (!holder || holder.toLowerCase() !== smartWallet.toLowerCase()) continue;
+
+    let name = `poidh Claim NFT #${tidStr}`;
+    let description = "Verified winning claim NFT held directly by your Smart Wallet.";
+    let imageUrl: string | null = null;
+
+    try {
+      const uri = await basePublicClient.readContract({
+        address: POIDH_BASE.claimNft,
+        abi: POIDH_NFT_ABI,
+        functionName: "tokenURI",
+        args: [tid],
+      });
+      if (uri.startsWith("data:application/json;base64,")) {
+        const json = JSON.parse(atob(uri.split(",")[1])) as {
+          name?: string;
+          description?: string;
+          image?: string;
+        };
+        if (json.name) name = json.name;
+        if (json.description) description = json.description;
+        if (json.image) imageUrl = resolveIpfsUrl(json.image);
+      } else if (uri) {
+        const metaUrl = resolveIpfsUrl(uri);
+        const res = await fetch(metaUrl, { signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          const ct = res.headers.get("content-type") || "";
+          if (ct.startsWith("image/")) {
+            imageUrl = metaUrl;
+          } else {
+            const json = (await res.json()) as {
+              name?: string;
+              description?: string;
+              image?: string;
+            };
+            if (json.name) name = json.name;
+            if (json.description) description = json.description;
+            if (json.image) imageUrl = resolveIpfsUrl(json.image);
+          }
+        }
+      }
+    } catch {}
+
+    nfts.push({ tokenId: tidStr, name, description, imageUrl });
+  }
+
+  return { balance: Number(balanceRaw), nfts };
+}
