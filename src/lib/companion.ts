@@ -10,11 +10,12 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { base } from "viem/chains";
-import { POIDH_V3_ABI } from "./poidhAbi";
+import { DELEGATE_7702_ABI, POIDH_V3_ABI } from "./poidhAbi";
 import { POIDH_BASE } from "./poidh";
 import { baseTransport } from "./wagmiConfig";
 
 const STORAGE_PREFIX = "poidh_frost_companion_v1_";
+const KNOWN_OPERATORS_PREFIX = "poidh_frost_known_ops_v1_";
 const BOUNTY_LINKS_PREFIX = "poidh_frost_bounties_v1_";
 
 export const BASE_GAS_BUFFER_WEI = parseEther("0.00018");
@@ -25,6 +26,8 @@ export const basePublicClient = createPublicClient({
   transport: baseTransport,
 });
 
+export type WalletStrategy = "direct-native" | "contract-7702-bridge";
+
 export interface CompanionRecord {
   smartWallet: Address;
   operatorAddress: Address;
@@ -34,12 +37,32 @@ export interface CompanionRecord {
 export interface TrackedBounty {
   bountyId: string;
   frontendId: string;
+  issuerAddress: Address;
   title: string;
   amountEth: string;
   isOpenBounty: boolean;
+  used7702Bridge: boolean;
   fundTxHash: Hex;
   createTxHash: Hex;
   createdAt: number;
+}
+
+function recordKnownOperator(smartWallet: Address, operatorAddress: Address) {
+  const key = `${KNOWN_OPERATORS_PREFIX}${smartWallet.toLowerCase()}`;
+  const current = getKnownOperators(smartWallet);
+  if (!current.some((a) => a.toLowerCase() === operatorAddress.toLowerCase())) {
+    localStorage.setItem(key, JSON.stringify([operatorAddress, ...current]));
+  }
+}
+
+export function getKnownOperators(smartWallet: Address): Address[] {
+  const key = `${KNOWN_OPERATORS_PREFIX}${smartWallet.toLowerCase()}`;
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as Address[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function getOrCreateCompanion(smartWallet: Address): CompanionRecord {
@@ -47,11 +70,21 @@ export function getOrCreateCompanion(smartWallet: Address): CompanionRecord {
   const existing = localStorage.getItem(key) as Hex | null;
   if (existing && /^0x[0-9a-fA-F]{64}$/.test(existing)) {
     const account = privateKeyToAccount(existing);
+    recordKnownOperator(smartWallet, account.address);
     return { smartWallet, operatorAddress: account.address, privateKey: existing };
   }
   const pk = generatePrivateKey();
   localStorage.setItem(key, pk);
   const account = privateKeyToAccount(pk);
+  recordKnownOperator(smartWallet, account.address);
+  return { smartWallet, operatorAddress: account.address, privateKey: pk };
+}
+
+export function rotateFreshBridgeAccount(smartWallet: Address): CompanionRecord {
+  const pk = generatePrivateKey();
+  localStorage.setItem(`${STORAGE_PREFIX}${smartWallet.toLowerCase()}`, pk);
+  const account = privateKeyToAccount(pk);
+  recordKnownOperator(smartWallet, account.address);
   return { smartWallet, operatorAddress: account.address, privateKey: pk };
 }
 
@@ -62,6 +95,7 @@ export function importCompanionKey(smartWallet: Address, privateKey: string): Co
   }
   const account = privateKeyToAccount(normalized);
   localStorage.setItem(`${STORAGE_PREFIX}${smartWallet.toLowerCase()}`, normalized);
+  recordKnownOperator(smartWallet, account.address);
   return { smartWallet, operatorAddress: account.address, privateKey: normalized };
 }
 
@@ -75,21 +109,55 @@ export function getCompanionWalletClient(privateKey: Hex) {
   });
 }
 
-export async function detectWalletKind(address: Address): Promise<{
+export async function detectWalletKind(
+  address: Address,
+  connectorId?: string
+): Promise<{
   isSmartContract: boolean;
+  strategy: WalletStrategy;
   label: string;
 }> {
   const code = await basePublicClient.getBytecode({ address });
-  if (!code || code === "0x") {
+  if (code && code.startsWith("0xef0100")) {
     return {
-      isSmartContract: false,
-      label: "Counterfactual Smart Wallet / EOA",
+      isSmartContract: true,
+      strategy: "direct-native",
+      label: "EIP-7702 Smart Account (Direct)",
     };
   }
-  if (code.startsWith("0xef0100")) {
-    return { isSmartContract: true, label: "EIP-7702 Smart Account" };
+  if (code && code !== "0x") {
+    return {
+      isSmartContract: true,
+      strategy: "contract-7702-bridge",
+      label: "Smart Contract Wallet (EIP-7702 Bridge)",
+    };
   }
-  return { isSmartContract: true, label: "Smart Contract Wallet (Verified)" };
+  if (connectorId?.toLowerCase().includes("coinbase")) {
+    return {
+      isSmartContract: true,
+      strategy: "contract-7702-bridge",
+      label: "Coinbase Smart Wallet (Counterfactual)",
+    };
+  }
+  return {
+    isSmartContract: false,
+    strategy: "direct-native",
+    label: "EOA Wallet (Direct Mode)",
+  };
+}
+
+export async function isBridgeAccountAlreadyUsed(operatorAddress: Address): Promise<boolean> {
+  const code = await basePublicClient.getBytecode({ address: operatorAddress });
+  if (!code || !code.startsWith("0xef0100")) return false;
+  try {
+    return await basePublicClient.readContract({
+      address: operatorAddress,
+      abi: DELEGATE_7702_ABI,
+      functionName: "initialized",
+    });
+  } catch {
+    return false;
+  }
 }
 
 export async function getCompanionBalanceWei(operatorAddress: Address): Promise<bigint> {
@@ -107,54 +175,132 @@ export async function calculateFundingRequiredWei(
   return { bountyWei, requiredTopUpWei, currentBalWei };
 }
 
-export async function createBountyViaCompanion(params: {
+export async function createBountyViaEip7702Bridge(params: {
   privateKey: Hex;
+  smartWalletOwner: Address;
   title: string;
   description: string;
   amountEth: string;
   isOpenBounty: boolean;
   onStatus?: (msg: string) => void;
-}): Promise<{ txHash: Hex; bountyId: bigint }> {
+}): Promise<{ txHash: Hex; bountyId: bigint; used7702: boolean }> {
   const wallet = getCompanionWalletClient(params.privateKey);
-  const value = parseEther(params.amountEth);
-  const fnName = params.isOpenBounty ? "createOpenBounty" : "createSoloBounty";
+  const operator = wallet.account.address;
+  const bountyWei = parseEther(params.amountEth);
 
-  params.onStatus?.("2/2 Submitting transaction to PoidhV3...");
-  const txHash = await wallet.writeContract({
-    address: POIDH_BASE.poidhV3,
-    abi: POIDH_V3_ABI,
-    functionName: fnName,
-    args: [params.title, params.description],
-    value,
+  params.onStatus?.("2/2 Signing EIP-7702 owner-binding authorization...");
+  try {
+    const authorization = await wallet.signAuthorization({
+      contractAddress: POIDH_BASE.delegate7702,
+      executor: "self",
+    });
+
+    params.onStatus?.("2/2 Submitting EIP-7702 Type-4 tx to PoidhV3...");
+    const txHash = await wallet.writeContract({
+      address: operator,
+      abi: DELEGATE_7702_ABI,
+      functionName: "initializeAndCreate",
+      args: [
+        params.smartWalletOwner,
+        params.title,
+        params.description,
+        params.isOpenBounty,
+        bountyWei,
+      ],
+      gas: 420_000n,
+      authorizationList: [authorization],
+    });
+
+    params.onStatus?.(`2/2 Confirming EIP-7702 bounty on Base (Tx: ${txHash.slice(0, 10)}...)`);
+    const receipt = await basePublicClient.waitForTransactionReceipt({
+      hash: txHash,
+      confirmations: 1,
+      pollingInterval: 2_000,
+      timeout: 45_000,
+    });
+
+    let bountyId = 0n;
+    for (const log of receipt.logs) {
+      if (log.address.toLowerCase() !== POIDH_BASE.poidhV3.toLowerCase()) continue;
+      try {
+        const decoded = decodeEventLog({
+          abi: POIDH_V3_ABI,
+          data: log.data,
+          topics: log.topics,
+        });
+        if (decoded.eventName === "BountyCreated") {
+          bountyId = decoded.args.id;
+          break;
+        }
+      } catch {
+        // skip
+      }
+    }
+
+    return { txHash, bountyId, used7702: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : "";
+    // Fallback jika node menolak Type-4 tx
+    if (msg.includes("type") || msg.includes("authorization") || msg.includes("unsupported")) {
+      params.onStatus?.("2/2 Fallback: creating via Companion EOA...");
+      const txHash = await wallet.writeContract({
+        address: POIDH_BASE.poidhV3,
+        abi: POIDH_V3_ABI,
+        functionName: params.isOpenBounty ? "createOpenBounty" : "createSoloBounty",
+        args: [params.title, params.description],
+        value: bountyWei,
+      });
+      const receipt = await basePublicClient.waitForTransactionReceipt({
+        hash: txHash,
+        confirmations: 1,
+        pollingInterval: 2_000,
+        timeout: 45_000,
+      });
+      let bountyId = 0n;
+      for (const log of receipt.logs) {
+        if (log.address.toLowerCase() !== POIDH_BASE.poidhV3.toLowerCase()) continue;
+        try {
+          const decoded = decodeEventLog({
+            abi: POIDH_V3_ABI,
+            data: log.data,
+            topics: log.topics,
+          });
+          if (decoded.eventName === "BountyCreated") {
+            bountyId = decoded.args.id;
+            break;
+          }
+        } catch {}
+      }
+      return { txHash, bountyId, used7702: false };
+    }
+    throw err;
+  }
+}
+
+export async function upgradeLegacyOperatorTo7702(
+  privateKey: Hex,
+  smartWalletOwner: Address
+): Promise<Hex> {
+  const wallet = getCompanionWalletClient(privateKey);
+  const authorization = await wallet.signAuthorization({
+    contractAddress: POIDH_BASE.delegate7702,
+    executor: "self",
   });
-
-  params.onStatus?.(`2/2 Confirming on Base (Tx: ${txHash.slice(0, 10)}...)`);
-  const receipt = await basePublicClient.waitForTransactionReceipt({
+  const txHash = await wallet.writeContract({
+    address: wallet.account.address,
+    abi: DELEGATE_7702_ABI,
+    functionName: "bindOwnerSelf",
+    args: [smartWalletOwner],
+    gas: 160_000n,
+    authorizationList: [authorization],
+  });
+  await basePublicClient.waitForTransactionReceipt({
     hash: txHash,
     confirmations: 1,
     pollingInterval: 2_000,
-    timeout: 45_000,
+    timeout: 35_000,
   });
-
-  let bountyId = 0n;
-  for (const log of receipt.logs) {
-    if (log.address.toLowerCase() !== POIDH_BASE.poidhV3.toLowerCase()) continue;
-    try {
-      const decoded = decodeEventLog({
-        abi: POIDH_V3_ABI,
-        data: log.data,
-        topics: log.topics,
-      });
-      if (decoded.eventName === "BountyCreated") {
-        bountyId = decoded.args.id;
-        break;
-      }
-    } catch {
-      // skip non-matching log
-    }
-  }
-
-  return { txHash, bountyId };
+  return txHash;
 }
 
 export async function sweepCompanionEthToSmartWallet(

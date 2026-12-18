@@ -1,27 +1,31 @@
 import { useCallback, useEffect, useState } from "react";
-import { privateKeyToAccount } from "viem/accounts";
-import { useSignTypedData } from "wagmi";
-import { base } from "wagmi/chains";
+import { encodeFunctionData, type Address, type Hex } from "viem";
+import { useWriteContract } from "wagmi";
 import type { ActiveWalletState } from "./WalletConnectBar";
+import { sendFromBuiltInSafe } from "../lib/builtInSafe";
 import {
-  cancelBountyAndRefundToSmartWallet,
-  confirmWinnerAndDeliverNft,
-  deliverPendingNftToSmartWallet,
+  deliverPendingNftViaCompanion,
   fetchManagedBounties,
   fetchSingleBounty,
-  resolveOpenVoteAndDeliverNft,
-  withdrawPendingToSmartWallet,
+  legacyCancelAndRefund,
+  legacyConfirmWinnerAndDeliverNft,
   type OnChainBounty,
   type OnChainClaim,
 } from "../lib/bountyManager";
+import {
+  basePublicClient,
+  getTrackedBounties,
+  upgradeLegacyOperatorTo7702,
+} from "../lib/companion";
 import { POIDH_BASE } from "../lib/poidh";
+import { DELEGATE_7702_ABI, POIDH_V3_ABI } from "../lib/poidhAbi";
 
 interface ManageBountiesTabProps {
   walletState: ActiveWalletState | null;
 }
 
 export default function ManageBountiesTab({ walletState }: ManageBountiesTabProps) {
-  const { signTypedDataAsync } = useSignTypedData();
+  const { writeContractAsync } = useWriteContract();
 
   const [bounties, setBounties] = useState<OnChainBounty[]>([]);
   const [pendingEth, setPendingEth] = useState("0");
@@ -54,44 +58,40 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
     loadData();
   }, [loadData]);
 
-  const authorizeWithSmartWallet = async (bountyId: string, claimId: string) => {
-    if (!walletState) return;
-    const domain = {
-      name: "poidh.frost",
-      version: "1",
-      chainId: base.id,
-      verifyingContract: POIDH_BASE.poidhV3,
-    } as const;
-    const types = {
-      ConfirmWinner: [
-        { name: "bountyId", type: "uint256" },
-        { name: "claimId", type: "uint256" },
-        { name: "nftRecipient", type: "address" },
-      ],
-    } as const;
-    const message = {
-      bountyId: BigInt(bountyId),
-      claimId: BigInt(claimId),
-      nftRecipient: walletState.address,
-    };
-
+  // Helper mengirim transaksi langsung dari Smart Wallet utama (Built-in Safe atau Wagmi)
+  const executeFromSmartWallet = async (params: {
+    to: Address;
+    abi: typeof DELEGATE_7702_ABI | typeof POIDH_V3_ABI;
+    functionName: string;
+    args: readonly unknown[];
+  }): Promise<Hex> => {
+    if (!walletState) throw new Error("Wallet not connected.");
     if (walletState.mode === "built-in-safe" && walletState.builtInSafe) {
-      const ownerAcc = privateKeyToAccount(walletState.builtInSafe.ownerPrivateKey);
-      await ownerAcc.signTypedData({
-        domain,
-        types,
-        primaryType: "ConfirmWinner",
-        message,
+      const data = encodeFunctionData({
+        abi: params.abi as readonly unknown[],
+        functionName: params.functionName,
+        args: params.args as unknown[],
       });
-      return;
+      return sendFromBuiltInSafe({
+        safe: walletState.builtInSafe,
+        to: params.to,
+        value: 0n,
+        data,
+      });
     }
 
-    await signTypedDataAsync({
-      domain,
-      types,
-      primaryType: "ConfirmWinner",
-      message,
+    const txHash = await writeContractAsync({
+      address: params.to,
+      abi: params.abi as readonly unknown[],
+      functionName: params.functionName,
+      args: params.args as unknown[],
     });
+    await basePublicClient.waitForTransactionReceipt({
+      hash: txHash,
+      confirmations: 1,
+      pollingInterval: 2_000,
+    });
+    return txHash;
   };
 
   const handleConfirmWinner = async (bounty: OnChainBounty, claim: OnChainClaim) => {
@@ -99,29 +99,63 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
     setErrorMsg(null);
     setLastTxs([]);
     try {
-      setActionMsg("1/3 Requesting EIP-712 authorization from Smart Wallet...");
-      await authorizeWithSmartWallet(bounty.id, claim.id);
+      // 1. DIRECT OWNER (EIP-7702 Smart Account / EOA)
+      if (bounty.controlMode === "direct-owner") {
+        setActionMsg("Confirming winner directly from your Wallet on PoidhV3...");
+        const fn = bounty.hasExternalContributor ? "submitClaimForVote" : "acceptClaim";
+        const txHash = await executeFromSmartWallet({
+          to: POIDH_BASE.poidhV3,
+          abi: POIDH_V3_ABI,
+          functionName: fn,
+          args: [BigInt(bounty.id), BigInt(claim.id)],
+        });
+        setLastTxs([{ label: "Direct Smart Wallet Tx", hash: txHash }]);
+        setActionMsg(
+          bounty.hasExternalContributor
+            ? "🗳️ Claim submitted for Open Bounty vote!"
+            : "✅ Winner confirmed & PoidhClaimNFT minted directly to your Wallet!"
+        );
+        await loadData();
+        return;
+      }
 
-      setActionMsg("2/3 Confirming winner on PoidhV3 & delivering NFT...");
-      const res = await confirmWinnerAndDeliverNft({
+      // 2. 7702-DELEGATED OWNER (Safe / Coinbase Smart Wallet memanggil langsung proxy 7702)
+      if (bounty.controlMode === "7702-delegated-owner") {
+        setActionMsg("Confirming winner directly from your Smart Wallet (1 atomic tx)...");
+        const fn = bounty.hasExternalContributor
+          ? "submitClaimForVote"
+          : "acceptClaimAndDeliverNFT";
+        const txHash = await executeFromSmartWallet({
+          to: bounty.issuer,
+          abi: DELEGATE_7702_ABI,
+          functionName: fn,
+          args: [BigInt(bounty.id), BigInt(claim.id)],
+        });
+        setLastTxs([{ label: "Smart Wallet Atomic Tx", hash: txHash }]);
+        setActionMsg(
+          bounty.hasExternalContributor
+            ? "🗳️ Claim submitted for Open Bounty vote!"
+            : "✅ Confirmed by Smart Wallet & PoidhClaimNFT delivered atomically to your Smart Wallet!"
+        );
+        await loadData();
+        return;
+      }
+
+      // 3. LEGACY COMPANION FALLBACK
+      setActionMsg("Confirming winner via legacy companion & delivering NFT...");
+      const res = await legacyConfirmWinnerAndDeliverNft({
         privateKey: walletState.companion.privateKey,
         smartWallet: walletState.address,
         bountyId: BigInt(bounty.id),
         claimId: BigInt(claim.id),
         hasExternalContributor: bounty.hasExternalContributor,
       });
-
       const txs = [{ label: "PoidhV3 Confirm Tx", hash: res.acceptTxHash }];
       if (res.nftTransferTxHash) {
         txs.push({ label: "NFT -> Smart Wallet Tx", hash: res.nftTransferTxHash });
       }
       setLastTxs(txs);
-
-      setActionMsg(
-        res.mode === "accepted"
-          ? "✅ Winner confirmed & PoidhClaimNFT delivered to Smart Wallet!"
-          : "🗳️ Claim submitted for Open Bounty voting!"
-      );
+      setActionMsg("✅ Winner confirmed & PoidhClaimNFT delivered to Smart Wallet!");
       await loadData();
     } catch (err) {
       setActionMsg(null);
@@ -129,16 +163,26 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
     }
   };
 
-  const handleDeliverPendingNft = async (claimId: string) => {
+  const handleDeliverPendingNft = async (bounty: OnChainBounty, claimId: string) => {
     if (!walletState) return;
     setErrorMsg(null);
     try {
       setActionMsg(`Delivering PoidhClaimNFT #${claimId} to Smart Wallet...`);
-      const hash = await deliverPendingNftToSmartWallet({
-        privateKey: walletState.companion.privateKey,
-        smartWallet: walletState.address,
-        claimId: BigInt(claimId),
-      });
+      let hash: Hex;
+      if (bounty.controlMode === "7702-delegated-owner") {
+        hash = await executeFromSmartWallet({
+          to: bounty.issuer,
+          abi: DELEGATE_7702_ABI,
+          functionName: "deliverNFT",
+          args: [BigInt(claimId)],
+        });
+      } else {
+        hash = await deliverPendingNftViaCompanion({
+          privateKey: walletState.companion.privateKey,
+          smartWallet: walletState.address,
+          claimId: BigInt(claimId),
+        });
+      }
       setLastTxs([{ label: "NFT -> Smart Wallet Tx", hash }]);
       setActionMsg(`✅ PoidhClaimNFT #${claimId} delivered to Smart Wallet!`);
       await loadData();
@@ -152,19 +196,25 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
     if (!walletState) return;
     setErrorMsg(null);
     try {
-      setActionMsg("Resolving Open Bounty vote & delivering NFT...");
-      const res = await resolveOpenVoteAndDeliverNft({
-        privateKey: walletState.companion.privateKey,
-        smartWallet: walletState.address,
-        bountyId: BigInt(bounty.id),
-        claimId: BigInt(bounty.acceptedClaimId || "0"),
-      });
-      const txs = [{ label: "Resolve Vote Tx", hash: res.resolveTxHash }];
-      if (res.nftTransferTxHash) {
-        txs.push({ label: "NFT -> Smart Wallet Tx", hash: res.nftTransferTxHash });
+      setActionMsg("Resolving Open Bounty vote from Smart Wallet...");
+      if (bounty.controlMode === "direct-owner") {
+        const hash = await executeFromSmartWallet({
+          to: POIDH_BASE.poidhV3,
+          abi: POIDH_V3_ABI,
+          functionName: "resolveVote",
+          args: [BigInt(bounty.id)],
+        });
+        setLastTxs([{ label: "Resolve Vote Tx", hash }]);
+      } else if (bounty.controlMode === "7702-delegated-owner") {
+        const hash = await executeFromSmartWallet({
+          to: bounty.issuer,
+          abi: DELEGATE_7702_ABI,
+          functionName: "resolveVoteAndDeliverNFT",
+          args: [BigInt(bounty.id)],
+        });
+        setLastTxs([{ label: "Resolve & Deliver NFT Tx", hash }]);
       }
-      setLastTxs(txs);
-      setActionMsg("✅ Vote resolved!");
+      setActionMsg("✅ Open vote resolved!");
       await loadData();
     } catch (err) {
       setActionMsg(null);
@@ -175,19 +225,54 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
   const handleCancelAndRefund = async (bounty: OnChainBounty) => {
     if (!walletState) return;
     setErrorMsg(null);
+    const tracked = getTrackedBounties(walletState.address).find(
+      (t) => t.bountyId === bounty.id
+    );
+    const isOpen = tracked?.isOpenBounty ?? false;
+
     try {
-      setActionMsg("Cancelling bounty & withdrawing ETH to Smart Wallet...");
-      const res = await cancelBountyAndRefundToSmartWallet({
-        privateKey: walletState.companion.privateKey,
-        smartWallet: walletState.address,
-        bountyId: BigInt(bounty.id),
-        isOpenBounty: false,
-      });
-      setLastTxs([
-        { label: "Cancel Bounty Tx", hash: res.cancelTxHash },
-        { label: "WithdrawTo Smart Wallet Tx", hash: res.withdrawTxHash },
-      ]);
-      setActionMsg("✅ Bounty cancelled & funds refunded to Smart Wallet!");
+      if (bounty.controlMode === "direct-owner") {
+        setActionMsg("Cancelling bounty directly from your Wallet...");
+        const cancelTx = await executeFromSmartWallet({
+          to: POIDH_BASE.poidhV3,
+          abi: POIDH_V3_ABI,
+          functionName: isOpen ? "cancelOpenBounty" : "cancelSoloBounty",
+          args: [BigInt(bounty.id)],
+        });
+        setActionMsg("Withdrawing refunded ETH to your Wallet...");
+        const withdrawTx = await executeFromSmartWallet({
+          to: POIDH_BASE.poidhV3,
+          abi: POIDH_V3_ABI,
+          functionName: "withdrawTo",
+          args: [walletState.address],
+        });
+        setLastTxs([
+          { label: "Cancel Tx", hash: cancelTx },
+          { label: "WithdrawTo Tx", hash: withdrawTx },
+        ]);
+      } else if (bounty.controlMode === "7702-delegated-owner") {
+        setActionMsg("Cancelling & refunding directly from Smart Wallet (1 atomic tx)...");
+        const txHash = await executeFromSmartWallet({
+          to: bounty.issuer,
+          abi: DELEGATE_7702_ABI,
+          functionName: "cancelAndWithdrawToOwner",
+          args: [BigInt(bounty.id), isOpen],
+        });
+        setLastTxs([{ label: "Cancel & Refund Tx", hash: txHash }]);
+      } else {
+        setActionMsg("Cancelling bounty & withdrawing ETH to Smart Wallet...");
+        const res = await legacyCancelAndRefund({
+          privateKey: walletState.companion.privateKey,
+          smartWallet: walletState.address,
+          bountyId: BigInt(bounty.id),
+          isOpenBounty: isOpen,
+        });
+        setLastTxs([
+          { label: "Cancel Tx", hash: res.cancelTxHash },
+          { label: "WithdrawTo Tx", hash: res.withdrawTxHash },
+        ]);
+      }
+      setActionMsg("✅ Bounty cancelled & funds returned to Smart Wallet!");
       await loadData();
     } catch (err) {
       setActionMsg(null);
@@ -195,31 +280,40 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
     }
   };
 
-  const handleWithdrawPending = async () => {
+  const handleUpgradeLegacyTo7702 = async () => {
     if (!walletState) return;
+    setErrorMsg(null);
     try {
-      setActionMsg("Withdrawing pending balance to Smart Wallet...");
-      const hash = await withdrawPendingToSmartWallet({
-        privateKey: walletState.companion.privateKey,
-        smartWallet: walletState.address,
-      });
-      setLastTxs([{ label: "WithdrawTo Smart Wallet Tx", hash }]);
-      setActionMsg("✅ Pending funds withdrawn to Smart Wallet!");
+      setActionMsg("Upgrading legacy issuer to EIP-7702 Smart Wallet ownership...");
+      const hash = await upgradeLegacyOperatorTo7702(
+        walletState.companion.privateKey,
+        walletState.address
+      );
+      setLastTxs([{ label: "EIP-7702 Upgrade Tx", hash }]);
+      setActionMsg("✅ Upgraded! Your Smart Wallet now controls this bounty on-chain.");
       await loadData();
     } catch (err) {
       setActionMsg(null);
-      setErrorMsg(err instanceof Error ? err.message : "Withdraw failed.");
+      setErrorMsg(err instanceof Error ? err.message : "EIP-7702 upgrade failed.");
     }
   };
 
   const handleLookup = async () => {
     const raw = lookupId.trim();
-    if (!raw) return;
+    if (!raw || !walletState) return;
     setErrorMsg(null);
     const num = BigInt(raw.replace(/[^0-9]/g, "") || "0");
-    let found = await fetchSingleBounty(num);
+    let found = await fetchSingleBounty(
+      num,
+      walletState.address,
+      walletState.companion.operatorAddress
+    );
     if (!found && num > BigInt(POIDH_BASE.frontendOffset)) {
-      found = await fetchSingleBounty(num - BigInt(POIDH_BASE.frontendOffset));
+      found = await fetchSingleBounty(
+        num - BigInt(POIDH_BASE.frontendOffset),
+        walletState.address,
+        walletState.companion.operatorAddress
+      );
     }
     if (!found) {
       setLookupResult(null);
@@ -234,8 +328,8 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
       <main className="rounded-3xl border border-white/10 bg-[#10141b]/90 p-6 text-center backdrop-blur">
         <h2 className="text-lg font-bold text-white">Connect Smart Wallet First</h2>
         <p className="mt-2 text-xs text-slate-300">
-          Connect your Smart Wallet to manage bounties, review submitted claims, and
-          receive <b>PoidhClaimNFT</b> rewards directly in your smart account.
+          Connect your Smart Wallet to manage bounties directly on-chain and receive{" "}
+          <b>PoidhClaimNFT</b> rewards in your smart account.
         </p>
       </main>
     );
@@ -251,10 +345,11 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
         <div>
           <h2 className="text-lg font-bold text-white">Manage Bounties &amp; Claims</h2>
           <p className="text-xs text-slate-300">
-            Confirming a winner automatically delivers the <b>PoidhClaimNFT</b> to{" "}
+            Smart Wallet{" "}
             <span className="font-mono text-[#c8f53b]">
               {walletState.address.slice(0, 6)}...{walletState.address.slice(-4)}
-            </span>
+            </span>{" "}
+            controls governance &amp; receives winning <b>PoidhClaimNFT</b>s.
           </p>
         </div>
         <button
@@ -285,17 +380,8 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
       </div>
 
       {Number(pendingEth) > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs">
-          <span className="text-amber-100">
-            Pending refund balance in PoidhV3: <b>{pendingEth} ETH</b>
-          </span>
-          <button
-            type="button"
-            onClick={handleWithdrawPending}
-            className="rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400"
-          >
-            Withdraw to Smart Wallet
-          </button>
+        <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3 text-xs text-amber-100">
+          Pending refund balance detected on PoidhV3: <b>{pendingEth} ETH</b>
         </div>
       )}
 
@@ -329,14 +415,12 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
 
       {displayedList.length === 0 && !loading ? (
         <div className="rounded-2xl border border-white/10 bg-black/30 p-6 text-center text-xs text-slate-400">
-          No bounties created from this Smart Wallet yet. Create one in the{" "}
-          <b>Wallet</b> tab!
+          No bounties found for this Smart Wallet yet. Create one in the <b>Wallet</b> tab!
         </div>
       ) : (
         <div className="space-y-4">
           {displayedList.map((b) => {
-            const isOwnedBridge =
-              b.issuer.toLowerCase() === walletState.companion.operatorAddress.toLowerCase();
+            const canControl = b.controlMode !== "none";
 
             return (
               <div
@@ -360,6 +444,21 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
                       >
                         {b.status}
                       </span>
+                      {b.controlMode === "direct-owner" && (
+                        <span className="rounded-full bg-[#c8f53b]/20 px-2 py-0.5 text-[10px] font-semibold text-[#d9f99d]">
+                          ⚡ Direct Wallet Owner
+                        </span>
+                      )}
+                      {b.controlMode === "7702-delegated-owner" && (
+                        <span className="rounded-full bg-sky-500/20 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
+                          ⚡ 7702 Smart-Wallet Bound
+                        </span>
+                      )}
+                      {b.controlMode === "legacy-companion" && (
+                        <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                          Legacy EOA Issuer
+                        </span>
+                      )}
                     </div>
                     <h3 className="mt-1 text-base font-bold text-white">{b.name}</h3>
                   </div>
@@ -381,22 +480,33 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
 
                 <p className="text-xs leading-relaxed text-slate-300">{b.description}</p>
 
-                {isOwnedBridge && b.status === "active" && !b.hasExternalContributor && (
+                {canControl && (
                   <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleCancelAndRefund(b)}
-                      className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20"
-                    >
-                      Cancel &amp; Refund to Smart Wallet
-                    </button>
-                    {b.hasExternalContributor && (
+                    {b.status === "active" && !b.hasExternalContributor && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelAndRefund(b)}
+                        className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20"
+                      >
+                        Cancel &amp; Refund to Smart Wallet
+                      </button>
+                    )}
+                    {b.status === "active" && b.hasExternalContributor && (
                       <button
                         type="button"
                         onClick={() => handleResolveVote(b)}
                         className="rounded-lg border border-sky-400/30 bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200"
                       >
                         Resolve Open Vote
+                      </button>
+                    )}
+                    {b.controlMode === "legacy-companion" && (
+                      <button
+                        type="button"
+                        onClick={handleUpgradeLegacyTo7702}
+                        className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                      >
+                        ⚡ Upgrade to EIP-7702 Smart Wallet Control
                       </button>
                     )}
                   </div>
@@ -415,9 +525,9 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
                     b.claims.map((c) => {
                       const nftInSmartWallet =
                         c.nftOwner?.toLowerCase() === walletState.address.toLowerCase();
-                      const nftInCompanion =
-                        c.nftOwner?.toLowerCase() ===
-                        walletState.companion.operatorAddress.toLowerCase();
+                      const nftInIssuer =
+                        c.nftOwner?.toLowerCase() === b.issuer.toLowerCase() &&
+                        b.issuer.toLowerCase() !== walletState.address.toLowerCase();
 
                       return (
                         <div
@@ -456,20 +566,22 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
                                 </a>
                               )}
 
-                              {isOwnedBridge && b.status === "active" && (
+                              {canControl && b.status === "active" && (
                                 <button
                                   type="button"
                                   onClick={() => handleConfirmWinner(b, c)}
                                   className="rounded-lg bg-[#c8f53b] px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:brightness-105"
                                 >
-                                  Confirm Winner &amp; Deliver NFT
+                                  {b.controlMode === "legacy-companion"
+                                    ? "Confirm Winner & Deliver NFT"
+                                    : "Confirm Winner & Deliver NFT (Atomic)"}
                                 </button>
                               )}
 
-                              {isOwnedBridge && nftInCompanion && (
+                              {canControl && nftInIssuer && (
                                 <button
                                   type="button"
-                                  onClick={() => handleDeliverPendingNft(c.id)}
+                                  onClick={() => handleDeliverPendingNft(b, c.id)}
                                   className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500"
                                 >
                                   Deliver NFT to Smart Wallet

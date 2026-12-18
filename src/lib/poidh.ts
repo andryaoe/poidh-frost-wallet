@@ -2,7 +2,8 @@ export const POIDH_BASE = {
   chainId: 8453,
   chainName: "Base",
   poidhV3: "0x5555Fa783936C260f77385b4E153B9725feF1719" as const,
-  claimNft: "0x27e117Cc9A8dA363442E7BD0618939e3EEEaCf6a" as const,
+  claimNft: "0x27E117Cc9A8DA363442e7Bd0618939E3EEEACF6A" as const,
+  delegate7702: "0x155688c15f5237e51b72ba1f8d51c0141babf42b" as const,
   frontendOffset: 986,
   minBountyEth: "0.001",
   explorerUrl: "https://basescan.org",
@@ -12,7 +13,7 @@ export const POIDH_BASE = {
 export const EXAMPLE_DRAFT_URL =
   "https://poidh.xyz/d/bafkreibk5inddzrd6obxrrc4jlih3icpdsoperai7w3a2upak72fhjkgkm";
 
-export const THIS_BOUNTY_URL = "https://poidh.xyz/ideas";
+export const THIS_BOUNTY_URL = "https://poidh.xyz/base/bounty/1608";
 
 export interface BountyDraft {
   cid: string;

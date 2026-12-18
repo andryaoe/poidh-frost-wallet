@@ -173,4 +173,121 @@ export const POIDH_NFT_ABI = [
     ],
     outputs: [],
   },
+  {
+    type: "function",
+    name: "transferFrom",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "from", type: "address" },
+      { name: "to", type: "address" },
+      { name: "tokenId", type: "uint256" },
+    ],
+    outputs: [],
+  },
+] as const;
+
+export const DELEGATE_7702_ABI = [
+  {
+    type: "function",
+    name: "owner",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "address" }],
+  },
+  {
+    type: "function",
+    name: "initialized",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ name: "", type: "bool" }],
+  },
+  {
+    type: "function",
+    name: "initializeAndCreate",
+    stateMutability: "payable",
+    inputs: [
+      { name: "smartWalletOwner", type: "address" },
+      { name: "name", type: "string" },
+      { name: "description", type: "string" },
+      { name: "isOpenBounty", type: "bool" },
+      { name: "bountyAmount", type: "uint256" },
+    ],
+    outputs: [{ name: "bountyId", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "bindOwnerSelf",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "smartWalletOwner", type: "address" }],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "acceptClaimAndDeliverNFT",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "bountyId", type: "uint256" },
+      { name: "claimId", type: "uint256" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "submitClaimForVote",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "bountyId", type: "uint256" },
+      { name: "claimId", type: "uint256" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "resolveVoteAndDeliverNFT",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "bountyId", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "cancelAndWithdrawToOwner",
+    stateMutability: "nonpayable",
+    inputs: [
+      { name: "bountyId", type: "uint256" },
+      { name: "isOpenBounty", type: "bool" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "withdrawToOwner",
+    stateMutability: "nonpayable",
+    inputs: [],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "deliverNFT",
+    stateMutability: "nonpayable",
+    inputs: [{ name: "claimId", type: "uint256" }],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "sweepETH",
+    stateMutability: "nonpayable",
+    inputs: [],
+    outputs: [],
+  },
+  {
+    type: "event",
+    name: "BountyInitializedAndCreated",
+    inputs: [
+      { name: "smartWalletOwner", type: "address", indexed: true },
+      { name: "issuerAccount", type: "address", indexed: true },
+      { name: "bountyId", type: "uint256", indexed: true },
+      { name: "isOpenBounty", type: "bool", indexed: false },
+      { name: "amount", type: "uint256", indexed: false },
+    ],
+  },
 ] as const;

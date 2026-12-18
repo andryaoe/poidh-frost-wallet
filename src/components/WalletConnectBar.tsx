@@ -12,12 +12,14 @@ import {
   importCompanionKey,
   sweepCompanionEthToSmartWallet,
   type CompanionRecord,
+  type WalletStrategy,
 } from "../lib/companion";
 import { POIDH_BASE } from "../lib/poidh";
 
 export interface ActiveWalletState {
   address: Address;
   mode: "built-in-safe" | "wagmi";
+  strategy: WalletStrategy;
   label: string;
   builtInSafe: BuiltInSafeAccount | null;
   companion: CompanionRecord;
@@ -28,7 +30,7 @@ interface WalletConnectBarProps {
 }
 
 export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProps) {
-  const { address: wagmiAddress, isConnected, chainId } = useAccount();
+  const { address: wagmiAddress, isConnected, chainId, connector: activeConnector } = useAccount();
   const { connectors, connectAsync, isPending } = useConnect();
   const { disconnect } = useDisconnect();
   const { switchChain } = useSwitchChain();
@@ -40,6 +42,7 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
   const [connectErr, setConnectErr] = useState<string | null>(null);
 
   const [walletLabel, setWalletLabel] = useState("Smart Wallet");
+  const [walletStrategy, setWalletStrategy] = useState<WalletStrategy>("contract-7702-bridge");
   const [companion, setCompanion] = useState<CompanionRecord | null>(null);
   const [safeEth, setSafeEth] = useState("0.00000");
   const [ownerEth, setOwnerEth] = useState("0.00000");
@@ -61,18 +64,18 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
     async (compOverride?: CompanionRecord | null) => {
       const comp = compOverride ?? companion;
       if (comp) {
-        const b = await getCompanionBalanceWei(comp.operatorAddress);
+        const b = await getCompanionBalanceWei(comp.operatorAddress).catch(() => 0n);
         setCompBal(Number(formatEther(b)).toFixed(5));
       }
       if (builtInSafe) {
         const [sb, ob] = await Promise.all([
-          basePublicClient.getBalance({ address: builtInSafe.safeAddress }),
-          basePublicClient.getBalance({ address: builtInSafe.ownerAddress }),
+          basePublicClient.getBalance({ address: builtInSafe.safeAddress }).catch(() => 0n),
+          basePublicClient.getBalance({ address: builtInSafe.ownerAddress }).catch(() => 0n),
         ]);
         setSafeEth(Number(formatEther(sb)).toFixed(5));
         setOwnerEth(Number(formatEther(ob)).toFixed(5));
       } else if (activeAddress) {
-        const sb = await basePublicClient.getBalance({ address: activeAddress });
+        const sb = await basePublicClient.getBalance({ address: activeAddress }).catch(() => 0n);
         setSafeEth(Number(formatEther(sb)).toFixed(5));
       }
     },
@@ -89,29 +92,35 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
     const rec = getOrCreateCompanion(activeAddress);
     setCompanion(rec);
 
-    const label =
-      activeMode === "built-in-safe"
-        ? builtInSafe?.isDeployed
-          ? "Safe v1.4.1 (Deployed)"
-          : "Safe v1.4.1"
-        : walletLabel;
-
-    onWalletReady({
-      address: activeAddress,
-      mode: activeMode,
-      label,
-      builtInSafe,
-      companion: rec,
-    });
-
-    if (activeMode === "wagmi") {
-      detectWalletKind(activeAddress).then((info) => setWalletLabel(info.label));
-    } else {
+    if (activeMode === "built-in-safe") {
+      const label = builtInSafe?.isDeployed ? "Safe v1.4.1 (Deployed)" : "Safe v1.4.1";
       setWalletLabel(label);
+      setWalletStrategy("contract-7702-bridge");
+      onWalletReady({
+        address: activeAddress,
+        mode: "built-in-safe",
+        strategy: "contract-7702-bridge",
+        label,
+        builtInSafe,
+        companion: rec,
+      });
+    } else {
+      detectWalletKind(activeAddress, activeConnector?.id).then((info) => {
+        setWalletLabel(info.label);
+        setWalletStrategy(info.strategy);
+        onWalletReady({
+          address: activeAddress,
+          mode: "wagmi",
+          strategy: info.strategy,
+          label: info.label,
+          builtInSafe: null,
+          companion: rec,
+        });
+      });
     }
 
     refreshBalances(rec);
-  }, [activeAddress, activeMode, builtInSafe, walletLabel, onWalletReady, refreshBalances]);
+  }, [activeAddress, activeMode, builtInSafe, activeConnector?.id, onWalletReady, refreshBalances]);
 
   const copyText = async (label: string, text: string) => {
     try {
@@ -137,19 +146,17 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
     }
   };
 
-  const handleWagmiConnect = async (connectorId: string) => {
-    const conn = connectors.find((c) => c.id === connectorId || c.id.includes(connectorId));
-    if (!conn) return;
+  const handleConnectConnector = async (connector: (typeof connectors)[number]) => {
     setConnectErr(null);
     try {
-      await connectAsync({ connector: conn });
+      await connectAsync({ connector });
       setBuiltInSafe(null);
       setMenuOpen(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to connect wallet.";
       if (msg.toLowerCase().includes("timeout")) {
         setConnectErr(
-          "Coinbase Smart Wallet timed out (ensure browser pop-ups are allowed, or use Built-in Safe v1.4.1 above)."
+          "Connection timed out (ensure browser pop-ups are allowed, or choose Built-in Safe v1.4.1)."
         );
       } else {
         setConnectErr(msg);
@@ -175,7 +182,7 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
       const rec = importCompanionKey(activeAddress, importInput);
       setCompanion(rec);
       setImportInput("");
-      setStatusMsg("Companion key imported successfully!");
+      setStatusMsg("Bridge key imported successfully!");
       refreshBalances(rec);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Invalid key format.");
@@ -183,6 +190,9 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
   };
 
   if (!activeAddress) {
+    const coinbaseConn = connectors.find((c) => c.id.toLowerCase().includes("coinbase"));
+    const otherConns = connectors.filter((c) => !c.id.toLowerCase().includes("coinbase"));
+
     return (
       <>
         <button
@@ -205,11 +215,11 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-sm space-y-2.5 rounded-3xl border border-white/15 bg-[#10141b] p-4 shadow-2xl"
+                className="max-h-[85vh] w-full max-w-sm space-y-2.5 overflow-y-auto rounded-3xl border border-white/15 bg-[#10141b] p-4 shadow-2xl"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase tracking-wider text-sky-300">
-                    Connect Smart Wallet
+                    Connect Any Smart Wallet
                   </span>
                   <button
                     type="button"
@@ -229,41 +239,53 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
                   <div>
                     <div>🛡️ Built-in Safe v1.4.1</div>
                     <div className="mt-0.5 text-[10px] font-normal text-emerald-200/80">
-                      Canonical Safe contract on Base • Instant
+                      Canonical Safe + EIP-7702 Bridge • Instant
                     </div>
                   </div>
                   <span className="rounded bg-emerald-400/20 px-1.5 py-0.5 text-[10px] text-emerald-200">
-                    Recommended
+                    Built-in
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleWagmiConnect("coinbase")}
-                  className="flex w-full items-center justify-between rounded-2xl border border-blue-400/25 bg-blue-500/15 px-3.5 py-3 text-left text-xs font-semibold text-white hover:bg-blue-500/25"
-                >
-                  <div>
-                    <div>🔵 Coinbase Smart Wallet</div>
-                    <div className="mt-0.5 text-[10px] font-normal text-blue-200/80">
-                      Passkey ERC-4337 (keys.coinbase.com)
+                {coinbaseConn && (
+                  <button
+                    type="button"
+                    onClick={() => handleConnectConnector(coinbaseConn)}
+                    className="flex w-full items-center justify-between rounded-2xl border border-blue-400/25 bg-blue-500/15 px-3.5 py-3 text-left text-xs font-semibold text-white hover:bg-blue-500/25"
+                  >
+                    <div>
+                      <div>🔵 Coinbase Smart Wallet</div>
+                      <div className="mt-0.5 text-[10px] font-normal text-blue-200/80">
+                        Passkey ERC-4337 (keys.coinbase.com)
+                      </div>
                     </div>
-                  </div>
-                  <span className="text-[10px] text-blue-300">Passkey</span>
-                </button>
+                    <span className="text-[10px] text-blue-300">Passkey</span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => handleWagmiConnect("injected")}
-                  className="flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-3.5 py-3 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"
-                >
-                  <div>
-                    <div>🦊 Browser / Wallet App</div>
-                    <div className="mt-0.5 text-[10px] font-normal text-slate-400">
-                      Safe, Rabby, MetaMask, OKX DApp Browser
+                {otherConns.map((conn) => (
+                  <button
+                    key={conn.uid}
+                    type="button"
+                    onClick={() => handleConnectConnector(conn)}
+                    className="flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/5 px-3.5 py-3 text-left text-xs font-semibold text-slate-100 hover:bg-white/10"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      {conn.icon ? (
+                        <img src={conn.icon} alt={conn.name} className="h-5 w-5 rounded" />
+                      ) : (
+                        <span>🦊</span>
+                      )}
+                      <div>
+                        <div>{conn.name}</div>
+                        <div className="mt-0.5 text-[10px] font-normal text-slate-400">
+                          Auto-detects EIP-7702 / Safe / ERC-4337
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <span className="text-[10px] text-slate-400">EIP-1193</span>
-                </button>
+                    <span className="text-[10px] text-slate-400">EIP-6963</span>
+                  </button>
+                ))}
 
                 {connectErr && (
                   <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 p-2.5 text-[11px] leading-relaxed text-amber-200">
@@ -345,11 +367,17 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
 
               <div className="rounded-2xl border border-sky-400/20 bg-black/40 p-3 text-[11px]">
                 <div className="flex items-center justify-between text-slate-400">
-                  <span>Smart Wallet Address (Base):</span>
+                  <span>Connected Wallet (Base):</span>
                   <span className="font-mono font-bold text-white">{safeEth} ETH</span>
                 </div>
                 <div className="mt-1 font-mono text-xs text-sky-200 break-all">
                   {activeAddress}
+                </div>
+                <div className="mt-1.5 text-[10px] text-[#c8f53b]">
+                  Mode:{" "}
+                  {walletStrategy === "direct-native"
+                    ? "Direct 1-Address (No Bridge Needed)"
+                    : "EIP-7702 Owner-Bound Bridge (Main Wallet Controls On-Chain)"}
                 </div>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button
@@ -368,22 +396,6 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
                     BaseScan ↗
                   </a>
                 </div>
-              </div>
-
-              <div className="rounded-2xl border border-blue-400/20 bg-blue-950/25 p-3 text-[11px] leading-relaxed text-blue-100">
-                <div className="font-semibold text-blue-200">How to Fund Your Smart Wallet:</div>
-                {builtInSafe ? (
-                  <p className="mt-1 text-slate-300">
-                    Send <b>Base ETH</b> to your <b>Smart Wallet Address</b> above (e.g.
-                    0.0015 ETH), plus a tiny gas amount (~0.00005 ETH) to the{" "}
-                    <b>Safe Signer</b> below.
-                  </p>
-                ) : (
-                  <p className="mt-1 text-slate-300">
-                    Deposit <b>Base ETH</b> directly to the Smart Wallet address above
-                    from any Base-compatible wallet or exchange.
-                  </p>
-                )}
               </div>
 
               {builtInSafe && (
@@ -405,43 +417,45 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
                 </div>
               )}
 
-              <div className="rounded-2xl border border-white/10 bg-black/40 p-3 text-[11px]">
-                <div className="flex items-center justify-between text-slate-400">
-                  <span>Local Companion EOA:</span>
-                  <span className="font-mono font-semibold text-white">{compBal} ETH</span>
-                </div>
-                <div className="mt-1 font-mono text-slate-300 break-all">
-                  {companion.operatorAddress}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleSweep}
-                    className="rounded-lg bg-[#c8f53b] px-2.5 py-1 text-[10px] font-bold text-slate-950"
-                  >
-                    Sweep ETH to Smart Wallet
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowKey((v) => !v)}
-                    className="rounded-lg border border-white/15 px-2.5 py-1 text-[10px] text-slate-200 hover:bg-white/10"
-                  >
-                    {showKey ? "Hide Key" : "Export Key"}
-                  </button>
-                </div>
-                {showKey && (
-                  <div className="mt-2 rounded bg-black/60 p-2 font-mono text-[10px] text-amber-200 break-all">
-                    {companion.privateKey}
+              {walletStrategy === "contract-7702-bridge" && (
+                <div className="rounded-2xl border border-white/10 bg-black/40 p-3 text-[11px]">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>Next Ephemeral 7702 Bridge:</span>
+                    <span className="font-mono font-semibold text-white">{compBal} ETH</span>
                   </div>
-                )}
-              </div>
+                  <div className="mt-1 font-mono text-slate-300 break-all">
+                    {companion.operatorAddress}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSweep}
+                      className="rounded-lg bg-[#c8f53b] px-2.5 py-1 text-[10px] font-bold text-slate-950"
+                    >
+                      Sweep ETH to Smart Wallet
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowKey((v) => !v)}
+                      className="rounded-lg border border-white/15 px-2.5 py-1 text-[10px] text-slate-200 hover:bg-white/10"
+                    >
+                      {showKey ? "Hide Key" : "Export Key"}
+                    </button>
+                  </div>
+                  {showKey && (
+                    <div className="mt-2 rounded bg-black/60 p-2 font-mono text-[10px] text-amber-200 break-all">
+                      {companion.privateKey}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="flex gap-1.5">
                 <input
                   type="password"
                   value={importInput}
                   onChange={(e) => setImportInput(e.target.value)}
-                  placeholder="Restore companion key (0x...)"
+                  placeholder="Restore bridge key (0x...)"
                   className="w-full rounded-xl border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-[11px] text-white"
                 />
                 <button

@@ -2,10 +2,17 @@ import { formatEther, zeroAddress, type Address, type Hex } from "viem";
 import {
   basePublicClient,
   getCompanionWalletClient,
+  getKnownOperators,
   getTrackedBounties,
 } from "./companion";
 import { POIDH_BASE } from "./poidh";
-import { POIDH_NFT_ABI, POIDH_V3_ABI } from "./poidhAbi";
+import { DELEGATE_7702_ABI, POIDH_NFT_ABI, POIDH_V3_ABI } from "./poidhAbi";
+
+export type BountyControlMode =
+  | "direct-owner"
+  | "7702-delegated-owner"
+  | "legacy-companion"
+  | "none";
 
 export interface OnChainClaim {
   id: string;
@@ -30,6 +37,7 @@ export interface OnChainBounty {
   createdAt: number;
   status: "active" | "cancelled" | "completed";
   hasExternalContributor: boolean;
+  controlMode: BountyControlMode;
   claims: OnChainClaim[];
 }
 
@@ -81,7 +89,44 @@ async function fetchNftOwner(claimId: bigint): Promise<Address | null> {
   }
 }
 
-export async function fetchSingleBounty(bountyId: bigint): Promise<OnChainBounty | null> {
+export async function inspectBountyControl(
+  issuer: Address,
+  smartWallet?: Address,
+  localOperator?: Address
+): Promise<BountyControlMode> {
+  if (!smartWallet) return "none";
+  if (issuer.toLowerCase() === smartWallet.toLowerCase()) {
+    return "direct-owner";
+  }
+
+  try {
+    const code = await basePublicClient.getBytecode({ address: issuer });
+    if (code && code.startsWith("0xef0100")) {
+      const boundOwner = await basePublicClient.readContract({
+        address: issuer,
+        abi: DELEGATE_7702_ABI,
+        functionName: "owner",
+      });
+      if (boundOwner.toLowerCase() === smartWallet.toLowerCase()) {
+        return "7702-delegated-owner";
+      }
+    }
+  } catch {
+    // not a PoidhFrost7702Delegate
+  }
+
+  if (localOperator && issuer.toLowerCase() === localOperator.toLowerCase()) {
+    return "legacy-companion";
+  }
+
+  return "none";
+}
+
+export async function fetchSingleBounty(
+  bountyId: bigint,
+  smartWallet?: Address,
+  localOperator?: Address
+): Promise<OnChainBounty | null> {
   try {
     const b = await basePublicClient.readContract({
       address: POIDH_BASE.poidhV3,
@@ -93,14 +138,16 @@ export async function fetchSingleBounty(bountyId: bigint): Promise<OnChainBounty
     const [id, issuer, name, description, amount, claimer, createdAt, acceptedClaimId] = b;
     if (issuer === zeroAddress) return null;
 
-    const hasExternalContributor = await basePublicClient.readContract({
-      address: POIDH_BASE.poidhV3,
-      abi: POIDH_V3_ABI,
-      functionName: "everHadExternalContributor",
-      args: [bountyId],
-    });
+    const [hasExternalContributor, controlMode] = await Promise.all([
+      basePublicClient.readContract({
+        address: POIDH_BASE.poidhV3,
+        abi: POIDH_V3_ABI,
+        functionName: "everHadExternalContributor",
+        args: [bountyId],
+      }),
+      inspectBountyControl(issuer, smartWallet, localOperator),
+    ]);
 
-    // Baca semua claimId via mapping bountyClaims(bountyId, i) agar aman dari getter pagination bug
     const claimIds: bigint[] = [];
     for (let i = 0; i < 50; i++) {
       try {
@@ -161,6 +208,7 @@ export async function fetchSingleBounty(bountyId: bigint): Promise<OnChainBounty
       createdAt: Number(createdAt),
       status,
       hasExternalContributor,
+      controlMode,
       claims,
     };
   } catch {
@@ -174,28 +222,43 @@ export async function fetchManagedBounties(
 ): Promise<{ bounties: OnChainBounty[]; pendingWithdrawalEth: string }> {
   const idSet = new Set<string>();
 
-  // 1. Dari local tracked cache
   for (const t of getTrackedBounties(smartWallet)) {
     if (t.bountyId && t.bountyId !== "0") idSet.add(t.bountyId);
   }
 
-  // 2. Langsung dari on-chain userBounties(operatorAddress, i)
-  for (let i = 0; i < 40; i++) {
-    try {
-      const bid = await basePublicClient.readContract({
-        address: POIDH_BASE.poidhV3,
-        abi: POIDH_V3_ABI,
-        functionName: "userBounties",
-        args: [operatorAddress, BigInt(i)],
-      });
-      idSet.add(bid.toString());
-    } catch {
-      break;
-    }
-  }
+  // Baca userBounties langsung dari Smart Wallet (Direct Mode) & semua known operators
+  const accountsToScan = [
+    smartWallet,
+    operatorAddress,
+    ...getKnownOperators(smartWallet),
+  ].filter((addr, idx, arr) => arr.findIndex((x) => x.toLowerCase() === addr.toLowerCase()) === idx);
 
-  const [bountiesRaw, pendingWei] = await Promise.all([
-    Promise.all([...idSet].map((id) => fetchSingleBounty(BigInt(id)))),
+  await Promise.all(
+    accountsToScan.map(async (acc) => {
+      for (let i = 0; i < 25; i++) {
+        try {
+          const bid = await basePublicClient.readContract({
+            address: POIDH_BASE.poidhV3,
+            abi: POIDH_V3_ABI,
+            functionName: "userBounties",
+            args: [acc, BigInt(i)],
+          });
+          idSet.add(bid.toString());
+        } catch {
+          break;
+        }
+      }
+    })
+  );
+
+  const [bountiesRaw, pendingSmartWei, pendingOpWei] = await Promise.all([
+    Promise.all([...idSet].map((id) => fetchSingleBounty(BigInt(id), smartWallet, operatorAddress))),
+    basePublicClient.readContract({
+      address: POIDH_BASE.poidhV3,
+      abi: POIDH_V3_ABI,
+      functionName: "pendingWithdrawals",
+      args: [smartWallet],
+    }),
     basePublicClient.readContract({
       address: POIDH_BASE.poidhV3,
       abi: POIDH_V3_ABI,
@@ -210,11 +273,12 @@ export async function fetchManagedBounties(
 
   return {
     bounties,
-    pendingWithdrawalEth: formatEther(pendingWei),
+    pendingWithdrawalEth: formatEther(pendingSmartWei + pendingOpWei),
   };
 }
 
-export async function confirmWinnerAndDeliverNft(params: {
+// Legacy helper jika bounty dibuat sebelum EIP-7702 delegation
+export async function legacyConfirmWinnerAndDeliverNft(params: {
   privateKey: Hex;
   smartWallet: Address;
   bountyId: bigint;
@@ -235,20 +299,18 @@ export async function confirmWinnerAndDeliverNft(params: {
       functionName: "submitClaimForVote",
       args: [params.bountyId, params.claimId],
     });
-    await basePublicClient.waitForTransactionReceipt({ hash: voteTxHash });
+    await basePublicClient.waitForTransactionReceipt({ hash: voteTxHash, pollingInterval: 2_000 });
     return { mode: "submitted-for-vote", acceptTxHash: voteTxHash };
   }
 
-  // 1. Accept claim di PoidhV3 (NFT di-mint ke operator/issuer)
   const acceptTxHash = await wallet.writeContract({
     address: POIDH_BASE.poidhV3,
     abi: POIDH_V3_ABI,
     functionName: "acceptClaim",
     args: [params.bountyId, params.claimId],
   });
-  await basePublicClient.waitForTransactionReceipt({ hash: acceptTxHash });
+  await basePublicClient.waitForTransactionReceipt({ hash: acceptTxHash, pollingInterval: 2_000 });
 
-  // 2. Auto-deliver PoidhClaimNFT ke Smart Wallet user
   const ownerAfter = await fetchNftOwner(params.claimId);
   if (ownerAfter && ownerAfter.toLowerCase() === operator.toLowerCase()) {
     const nftTransferTxHash = await wallet.writeContract({
@@ -257,46 +319,17 @@ export async function confirmWinnerAndDeliverNft(params: {
       functionName: "safeTransferFrom",
       args: [operator, params.smartWallet, params.claimId],
     });
-    await basePublicClient.waitForTransactionReceipt({ hash: nftTransferTxHash });
+    await basePublicClient.waitForTransactionReceipt({
+      hash: nftTransferTxHash,
+      pollingInterval: 2_000,
+    });
     return { mode: "accepted", acceptTxHash, nftTransferTxHash };
   }
 
   return { mode: "accepted", acceptTxHash };
 }
 
-export async function resolveOpenVoteAndDeliverNft(params: {
-  privateKey: Hex;
-  smartWallet: Address;
-  bountyId: bigint;
-  claimId: bigint;
-}): Promise<{ resolveTxHash: Hex; nftTransferTxHash?: Hex }> {
-  const wallet = getCompanionWalletClient(params.privateKey);
-  const operator = wallet.account.address;
-
-  const resolveTxHash = await wallet.writeContract({
-    address: POIDH_BASE.poidhV3,
-    abi: POIDH_V3_ABI,
-    functionName: "resolveVote",
-    args: [params.bountyId],
-  });
-  await basePublicClient.waitForTransactionReceipt({ hash: resolveTxHash });
-
-  const ownerAfter = await fetchNftOwner(params.claimId);
-  if (ownerAfter && ownerAfter.toLowerCase() === operator.toLowerCase()) {
-    const nftTransferTxHash = await wallet.writeContract({
-      address: POIDH_BASE.claimNft,
-      abi: POIDH_NFT_ABI,
-      functionName: "safeTransferFrom",
-      args: [operator, params.smartWallet, params.claimId],
-    });
-    await basePublicClient.waitForTransactionReceipt({ hash: nftTransferTxHash });
-    return { resolveTxHash, nftTransferTxHash };
-  }
-
-  return { resolveTxHash };
-}
-
-export async function deliverPendingNftToSmartWallet(params: {
+export async function deliverPendingNftViaCompanion(params: {
   privateKey: Hex;
   smartWallet: Address;
   claimId: bigint;
@@ -308,11 +341,11 @@ export async function deliverPendingNftToSmartWallet(params: {
     functionName: "safeTransferFrom",
     args: [wallet.account.address, params.smartWallet, params.claimId],
   });
-  await basePublicClient.waitForTransactionReceipt({ hash: txHash });
+  await basePublicClient.waitForTransactionReceipt({ hash: txHash, pollingInterval: 2_000 });
   return txHash;
 }
 
-export async function cancelBountyAndRefundToSmartWallet(params: {
+export async function legacyCancelAndRefund(params: {
   privateKey: Hex;
   smartWallet: Address;
   bountyId: bigint;
@@ -325,7 +358,7 @@ export async function cancelBountyAndRefundToSmartWallet(params: {
     functionName: params.isOpenBounty ? "cancelOpenBounty" : "cancelSoloBounty",
     args: [params.bountyId],
   });
-  await basePublicClient.waitForTransactionReceipt({ hash: cancelTxHash });
+  await basePublicClient.waitForTransactionReceipt({ hash: cancelTxHash, pollingInterval: 2_000 });
 
   const withdrawTxHash = await wallet.writeContract({
     address: POIDH_BASE.poidhV3,
@@ -333,21 +366,6 @@ export async function cancelBountyAndRefundToSmartWallet(params: {
     functionName: "withdrawTo",
     args: [params.smartWallet],
   });
-  await basePublicClient.waitForTransactionReceipt({ hash: withdrawTxHash });
+  await basePublicClient.waitForTransactionReceipt({ hash: withdrawTxHash, pollingInterval: 2_000 });
   return { cancelTxHash, withdrawTxHash };
-}
-
-export async function withdrawPendingToSmartWallet(params: {
-  privateKey: Hex;
-  smartWallet: Address;
-}): Promise<Hex> {
-  const wallet = getCompanionWalletClient(params.privateKey);
-  const txHash = await wallet.writeContract({
-    address: POIDH_BASE.poidhV3,
-    abi: POIDH_V3_ABI,
-    functionName: "withdrawTo",
-    args: [params.smartWallet],
-  });
-  await basePublicClient.waitForTransactionReceipt({ hash: txHash });
-  return txHash;
 }

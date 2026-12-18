@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
-import { formatEther, type Hex } from "viem";
-import { useAccount, useSendTransaction, useSwitchChain } from "wagmi";
+import { decodeEventLog, formatEther, parseEther, type Hex } from "viem";
+import { useAccount, useSendTransaction, useSwitchChain, useWriteContract } from "wagmi";
 import { base } from "wagmi/chains";
 import ActivityFeedTab from "./components/ActivityFeedTab";
 import BountyPreviewCard from "./components/BountyPreviewCard";
@@ -18,7 +18,9 @@ import { sendFromBuiltInSafe } from "./lib/builtInSafe";
 import {
   basePublicClient,
   calculateFundingRequiredWei,
-  createBountyViaCompanion,
+  createBountyViaEip7702Bridge,
+  isBridgeAccountAlreadyUsed,
+  rotateFreshBridgeAccount,
   saveTrackedBounty,
   type TrackedBounty,
 } from "./lib/companion";
@@ -29,11 +31,13 @@ import {
   THIS_BOUNTY_URL,
   type BountyDraft,
 } from "./lib/poidh";
+import { POIDH_V3_ABI } from "./lib/poidhAbi";
 
 export default function App() {
   const { chainId } = useAccount();
   const { switchChainAsync } = useSwitchChain();
   const { sendTransactionAsync } = useSendTransaction();
+  const { writeContractAsync } = useWriteContract();
 
   const [tab, setTab] = useState<AppTab>("home");
   const [draftUrl, setDraftUrl] = useState("");
@@ -74,16 +78,78 @@ export default function App() {
     setCreatedResult(null);
 
     try {
-      const { companion, address: smartWalletAddress, mode, builtInSafe } = walletState;
+      const { address: smartWalletAddress, mode, strategy, builtInSafe } = walletState;
 
       if (mode === "wagmi" && chainId !== base.id) {
-        setStepMsg("Switching Smart Wallet network to Base...");
+        setStepMsg("Switching wallet network to Base...");
         await switchChainAsync({ chainId: base.id });
       }
 
-      setStepMsg("Checking Companion Bridge balance on Base...");
+      // MODE A: DIRECT NATIVE (EIP-7702 Smart Account atau EOA) — tanpa perantara!
+      if (strategy === "direct-native") {
+        setStepMsg("Confirm bounty creation directly in your Wallet...");
+        const createTxHash = await writeContractAsync({
+          address: POIDH_BASE.poidhV3,
+          abi: POIDH_V3_ABI,
+          functionName: draft.isOpenBounty ? "createOpenBounty" : "createSoloBounty",
+          args: [draft.title, draft.description],
+          value: parseEther(draft.amountEth),
+        });
+
+        setStepMsg(`Confirming on Base (Tx: ${createTxHash.slice(0, 10)}...)`);
+        const receipt = await basePublicClient.waitForTransactionReceipt({
+          hash: createTxHash,
+          confirmations: 1,
+          pollingInterval: 2_000,
+          timeout: 45_000,
+        });
+
+        let bountyId = 0n;
+        for (const log of receipt.logs) {
+          if (log.address.toLowerCase() !== POIDH_BASE.poidhV3.toLowerCase()) continue;
+          try {
+            const decoded = decodeEventLog({
+              abi: POIDH_V3_ABI,
+              data: log.data,
+              topics: log.topics,
+            });
+            if (decoded.eventName === "BountyCreated") {
+              bountyId = decoded.args.id;
+              break;
+            }
+          } catch {}
+        }
+
+        const frontendId = String(bountyId + BigInt(POIDH_BASE.frontendOffset));
+        const tracked: TrackedBounty = {
+          bountyId: bountyId.toString(),
+          frontendId,
+          issuerAddress: smartWalletAddress,
+          title: draft.title,
+          amountEth: draft.amountEth,
+          isOpenBounty: draft.isOpenBounty,
+          used7702Bridge: false,
+          fundTxHash: createTxHash,
+          createTxHash,
+          createdAt: Date.now(),
+        };
+        saveTrackedBounty(smartWalletAddress, tracked);
+        setCreatedResult(tracked);
+        setStepMsg(null);
+        return;
+      }
+
+      // MODE B: CONTRACT SMART WALLET (Safe / Coinbase Smart Wallet / ERC-4337)
+      // Menggunakan EIP-7702 Owner-Bound Bridge agar Smart Wallet utama mengontrol on-chain!
+      let bridge = walletState.companion;
+      const alreadyUsed = await isBridgeAccountAlreadyUsed(bridge.operatorAddress);
+      if (alreadyUsed) {
+        bridge = rotateFreshBridgeAccount(smartWalletAddress);
+      }
+
+      setStepMsg("Checking EIP-7702 Bridge balance on Base...");
       const { requiredTopUpWei } = await calculateFundingRequiredWei(
-        companion.operatorAddress,
+        bridge.operatorAddress,
         draft.amountEth
       );
 
@@ -91,16 +157,16 @@ export default function App() {
       if (requiredTopUpWei > 0n) {
         const ethDisplay = Number(formatEther(requiredTopUpWei)).toFixed(5);
         if (mode === "built-in-safe" && builtInSafe) {
-          setStepMsg(`1/2 Executing Safe v1.4.1: funding ${ethDisplay} ETH to bridge...`);
+          setStepMsg(`1/2 Executing Safe v1.4.1: funding ${ethDisplay} ETH to 7702 bridge...`);
           fundTxHash = await sendFromBuiltInSafe({
             safe: builtInSafe,
-            to: companion.operatorAddress,
+            to: bridge.operatorAddress,
             value: requiredTopUpWei,
           });
         } else {
-          setStepMsg(`1/2 Confirm in Smart Wallet: send ${ethDisplay} ETH...`);
+          setStepMsg(`1/2 Confirm in Smart Wallet: fund ${ethDisplay} ETH...`);
           fundTxHash = await sendTransactionAsync({
-            to: companion.operatorAddress,
+            to: bridge.operatorAddress,
             value: requiredTopUpWei,
           });
           setStepMsg(`1/2 Confirming on Base (Tx: ${fundTxHash.slice(0, 10)}...)`);
@@ -112,11 +178,12 @@ export default function App() {
           });
         }
       } else {
-        setStepMsg("Bridge balance ready, creating bounty on PoidhV3...");
+        setStepMsg("Bridge balance ready, executing EIP-7702 creation...");
       }
 
-      const { txHash: createTxHash, bountyId } = await createBountyViaCompanion({
-        privateKey: companion.privateKey,
+      const { txHash: createTxHash, bountyId, used7702 } = await createBountyViaEip7702Bridge({
+        privateKey: bridge.privateKey,
+        smartWalletOwner: smartWalletAddress,
         title: draft.title,
         description: draft.description,
         amountEth: draft.amountEth,
@@ -128,9 +195,11 @@ export default function App() {
       const tracked: TrackedBounty = {
         bountyId: bountyId.toString(),
         frontendId,
+        issuerAddress: bridge.operatorAddress,
         title: draft.title,
         amountEth: draft.amountEth,
         isOpenBounty: draft.isOpenBounty,
+        used7702Bridge: used7702,
         fundTxHash,
         createTxHash,
         createdAt: Date.now(),
@@ -178,14 +247,23 @@ export default function App() {
               </div>
 
               <main className="space-y-4 rounded-3xl border border-white/10 bg-[#10141b]/90 p-5 backdrop-blur lg:col-span-7">
-                <div>
-                  <h1 className="text-lg font-bold text-white sm:text-xl">
-                    Fund Bounty from Draft
-                  </h1>
-                  <p className="mt-1 text-xs text-slate-400">
-                    Paste a poidh draft URL and fund it directly from your Smart Wallet
-                    without modifying <span className="font-mono text-sky-300">PoidhV3</span>.
-                  </p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h1 className="text-lg font-bold text-white sm:text-xl">
+                      Fund Bounty from Draft
+                    </h1>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Paste a poidh draft URL, fund from any smart wallet, and receive the
+                      winning NFT directly in your smart account.
+                    </p>
+                  </div>
+                  {walletState && (
+                    <span className="rounded-full border border-sky-400/25 bg-sky-500/10 px-2.5 py-1 text-[10px] font-semibold text-sky-200">
+                      {walletState.strategy === "direct-native"
+                        ? "⚡ Direct Mode"
+                        : "🛡️ EIP-7702 Bridge"}
+                    </span>
+                  )}
                 </div>
 
                 <FrostedDraftInput
@@ -235,7 +313,10 @@ export default function App() {
                     </div>
                     <div>
                       On-chain <b>#{createdResult.bountyId}</b> • poidh.xyz{" "}
-                      <b>#{createdResult.frontendId}</b>
+                      <b>#{createdResult.frontendId}</b> •{" "}
+                      {createdResult.used7702Bridge
+                        ? "Bound to your Smart Wallet via EIP-7702"
+                        : "Direct Wallet Issuer"}
                     </div>
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
@@ -300,10 +381,10 @@ export default function App() {
               rel="noreferrer"
               className="text-[#c8f53b] underline decoration-[#c8f53b]/40"
             >
-              poidh Smart Wallet Bounty
+              poidh Smart Wallet Bounty (#1608)
             </a>
           </span>
-          <span className="font-mono">Base • Non-Custodial</span>
+          <span className="font-mono">Base • EIP-7702 • Non-Custodial</span>
         </footer>
       </div>
 
