@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { formatEther, type Address } from "viem";
 import { useAccount, useConnect, useDisconnect, useSwitchChain } from "wagmi";
@@ -52,6 +52,9 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
   const [importInput, setImportInput] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
+  const onWalletReadyRef = useRef(onWalletReady);
+  onWalletReadyRef.current = onWalletReady;
+
   const activeAddress: Address | undefined =
     builtInSafe?.safeAddress ?? (isConnected ? wagmiAddress : undefined);
   const activeMode: "built-in-safe" | "wagmi" | null = builtInSafe
@@ -60,43 +63,43 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
     ? "wagmi"
     : null;
 
-  const refreshBalances = useCallback(
-    async (compOverride?: CompanionRecord | null) => {
-      const comp = compOverride ?? companion;
-      if (comp) {
-        const b = await getCompanionBalanceWei(comp.operatorAddress).catch(() => 0n);
-        setCompBal(Number(formatEther(b)).toFixed(5));
-      }
-      if (builtInSafe) {
-        const [sb, ob] = await Promise.all([
-          basePublicClient.getBalance({ address: builtInSafe.safeAddress }).catch(() => 0n),
-          basePublicClient.getBalance({ address: builtInSafe.ownerAddress }).catch(() => 0n),
-        ]);
-        setSafeEth(Number(formatEther(sb)).toFixed(5));
+  const fetchBalancesOnce = useCallback(
+    async (addr: Address, comp: CompanionRecord, safeAcc: BuiltInSafeAccount | null) => {
+      const [sb, cb] = await Promise.all([
+        basePublicClient.getBalance({ address: addr }).catch(() => 0n),
+        getCompanionBalanceWei(comp.operatorAddress).catch(() => 0n),
+      ]);
+      setSafeEth(Number(formatEther(sb)).toFixed(5));
+      setCompBal(Number(formatEther(cb)).toFixed(5));
+
+      if (safeAcc) {
+        const ob = await basePublicClient
+          .getBalance({ address: safeAcc.ownerAddress })
+          .catch(() => 0n);
         setOwnerEth(Number(formatEther(ob)).toFixed(5));
-      } else if (activeAddress) {
-        const sb = await basePublicClient.getBalance({ address: activeAddress }).catch(() => 0n);
-        setSafeEth(Number(formatEther(sb)).toFixed(5));
       }
     },
-    [companion, builtInSafe, activeAddress]
+    []
   );
 
+  // HANYA jalan 1x saat alamat / mode berubah (ZERO infinite loop!)
   useEffect(() => {
+    let cancelled = false;
+
     if (!activeAddress || !activeMode) {
       setCompanion(null);
-      onWalletReady(null);
+      onWalletReadyRef.current(null);
       return;
     }
 
     const rec = getOrCreateCompanion(activeAddress);
     setCompanion(rec);
 
-    if (activeMode === "built-in-safe") {
-      const label = builtInSafe?.isDeployed ? "Safe v1.4.1 (Deployed)" : "Safe v1.4.1";
+    if (activeMode === "built-in-safe" && builtInSafe) {
+      const label = builtInSafe.isDeployed ? "Safe v1.4.1 (Deployed)" : "Safe v1.4.1";
       setWalletLabel(label);
       setWalletStrategy("contract-7702-bridge");
-      onWalletReady({
+      onWalletReadyRef.current({
         address: activeAddress,
         mode: "built-in-safe",
         strategy: "contract-7702-bridge",
@@ -104,23 +107,46 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
         builtInSafe,
         companion: rec,
       });
+      fetchBalancesOnce(activeAddress, rec, builtInSafe);
     } else {
-      detectWalletKind(activeAddress, activeConnector?.id).then((info) => {
-        setWalletLabel(info.label);
-        setWalletStrategy(info.strategy);
-        onWalletReady({
-          address: activeAddress,
-          mode: "wagmi",
-          strategy: info.strategy,
-          label: info.label,
-          builtInSafe: null,
-          companion: rec,
+      detectWalletKind(activeAddress, activeConnector?.id)
+        .then((info) => {
+          if (cancelled) return;
+          setWalletLabel(info.label);
+          setWalletStrategy(info.strategy);
+          onWalletReadyRef.current({
+            address: activeAddress,
+            mode: "wagmi",
+            strategy: info.strategy,
+            label: info.label,
+            builtInSafe: null,
+            companion: rec,
+          });
+        })
+        .catch(() => {
+          if (cancelled) return;
+          onWalletReadyRef.current({
+            address: activeAddress,
+            mode: "wagmi",
+            strategy: "contract-7702-bridge",
+            label: "Smart Wallet",
+            builtInSafe: null,
+            companion: rec,
+          });
         });
-      });
+      fetchBalancesOnce(activeAddress, rec, null);
     }
 
-    refreshBalances(rec);
-  }, [activeAddress, activeMode, builtInSafe, activeConnector?.id, onWalletReady, refreshBalances]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAddress, activeMode, builtInSafe, activeConnector?.id, fetchBalancesOnce]);
+
+  const refreshBalances = () => {
+    if (activeAddress && companion) {
+      fetchBalancesOnce(activeAddress, companion, builtInSafe);
+    }
+  };
 
   const copyText = async (label: string, text: string) => {
     try {
@@ -170,7 +196,7 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
     try {
       const res = await sweepCompanionEthToSmartWallet(companion.privateKey, activeAddress);
       setStatusMsg(`Swept ${res.sweptEth} ETH to Smart Wallet!`);
-      await refreshBalances();
+      refreshBalances();
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Failed to sweep.");
     }
@@ -183,7 +209,7 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
       setCompanion(rec);
       setImportInput("");
       setStatusMsg("Bridge key imported successfully!");
-      refreshBalances(rec);
+      fetchBalancesOnce(activeAddress, rec, builtInSafe);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Invalid key format.");
     }
@@ -350,7 +376,7 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => refreshBalances()}
+                    onClick={refreshBalances}
                     className="rounded-lg border border-white/15 px-2 py-1 text-[11px] text-sky-200 hover:bg-white/10"
                   >
                     ↻ Refresh

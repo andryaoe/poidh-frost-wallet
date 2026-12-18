@@ -52,7 +52,7 @@ export default function ManageBountiesTab({ walletState }: ManageBountiesTabProp
     } finally {
       setLoading(false);
     }
-  }, [walletState]);
+  }, [walletState?.address, walletState?.companion.operatorAddress]);
 
   useEffect(() => {
     loadData();
