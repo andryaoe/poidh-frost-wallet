@@ -2,8 +2,8 @@
 pragma solidity >=0.8.24 <0.10.0;
 
 interface IPoidhV3 {
-    function createSoloBounty(string calldata name, string calldata description) external payable returns (uint256);
-    function createOpenBounty(string calldata name, string calldata description) external payable returns (uint256);
+    function createSoloBounty(string calldata name, string calldata description) external payable;
+    function createOpenBounty(string calldata name, string calldata description) external payable;
     function acceptClaim(uint256 bountyId, uint256 claimId) external;
     function submitClaimForVote(uint256 bountyId, uint256 claimId) external;
     function resolveVote(uint256 bountyId) external;
@@ -31,16 +31,10 @@ interface IPoidhClaimNFT {
     function transferFrom(address from, address to, uint256 tokenId) external;
 }
 
-/// @title PoidhFrost7702Delegate
-/// @notice EIP-7702 delegation target that binds a one-time EOA issuer directly
-///         to a user's Smart Contract Wallet (Safe / ERC-4337) on Base.
-///         Creation satisfies PoidhV3's `msg.sender == tx.origin`, while all
-///         governance & atomic NFT delivery are executed directly by the Smart Wallet.
 contract PoidhFrost7702Delegate {
     IPoidhV3 public constant POIDH_V3 = IPoidhV3(0x5555Fa783936C260f77385b4E153B9725feF1719);
     IPoidhClaimNFT public constant POIDH_NFT = IPoidhClaimNFT(0x27E117Cc9A8DA363442e7Bd0618939E3EEEACF6A);
 
-    // Deterministic ERC-7201-style storage slot to avoid collisions
     bytes32 private constant STORAGE_SLOT =
         0x706f6964682e66726f73742e373730322e64656c65676174652e763100000000;
 
@@ -52,7 +46,6 @@ contract PoidhFrost7702Delegate {
     event BountyInitializedAndCreated(
         address indexed smartWalletOwner,
         address indexed issuerAccount,
-        uint256 indexed bountyId,
         bool isOpenBounty,
         uint256 amount
     );
@@ -88,14 +81,13 @@ contract PoidhFrost7702Delegate {
         return _layout().initialized;
     }
 
-    /// @notice Called once by the EOA itself inside its EIP-7702 Type-4 transaction.
     function initializeAndCreate(
         address smartWalletOwner,
         string calldata name,
         string calldata description,
         bool isOpenBounty,
         uint256 bountyAmount
-    ) external payable returns (uint256 bountyId) {
+    ) external payable {
         if (msg.sender != address(this)) revert OnlySelfInit();
         DelegateStorage storage s = _layout();
         if (s.initialized) revert AlreadyInitialized();
@@ -105,28 +97,25 @@ contract PoidhFrost7702Delegate {
         s.initialized = true;
 
         if (isOpenBounty) {
-            bountyId = POIDH_V3.createOpenBounty{value: bountyAmount}(name, description);
+            POIDH_V3.createOpenBounty{value: bountyAmount}(name, description);
         } else {
-            bountyId = POIDH_V3.createSoloBounty{value: bountyAmount}(name, description);
+            POIDH_V3.createSoloBounty{value: bountyAmount}(name, description);
         }
 
-        // Sweep any leftover ETH dust straight back to the Smart Wallet
         uint256 leftover = address(this).balance;
         if (leftover > 0) {
             (bool ok, ) = smartWalletOwner.call{value: leftover}("");
-            ok; // non-fatal if smart wallet rejects excess dust
+            if (!ok) {}
         }
 
         emit BountyInitializedAndCreated(
             smartWalletOwner,
             address(this),
-            bountyId,
             isOpenBounty,
             bountyAmount
         );
     }
 
-    /// @notice Bind owner if an EOA created a bounty before delegating via EIP-7702.
     function bindOwnerSelf(address smartWalletOwner) external {
         if (msg.sender != address(this)) revert OnlySelfInit();
         DelegateStorage storage s = _layout();
@@ -136,7 +125,6 @@ contract PoidhFrost7702Delegate {
         s.initialized = true;
     }
 
-    /// @notice Executed directly by Smart Wallet: accepts claim & atomically delivers NFT to Smart Wallet.
     function acceptClaimAndDeliverNFT(uint256 bountyId, uint256 claimId) external onlyOwner {
         address recipient = _layout().owner;
         POIDH_V3.acceptClaim(bountyId, claimId);

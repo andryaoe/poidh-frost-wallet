@@ -19,7 +19,7 @@ const STORAGE_PREFIX = "poidh_frost_companion_v1_";
 const KNOWN_OPERATORS_PREFIX = "poidh_frost_known_ops_v1_";
 const BOUNTY_LINKS_PREFIX = "poidh_frost_bounties_v1_";
 
-export const BASE_GAS_BUFFER_WEI = parseEther("0.00018");
+export const BASE_GAS_BUFFER_WEI = parseEther("0.00010");
 
 export const basePublicClient = createPublicClient({
   chain: base,
@@ -69,16 +69,7 @@ function extractBountyIdFromReceipt(receipt: TransactionReceipt): bigint {
         }
       }
     }
-    try {
-      const decoded7702 = decodeEventLog({
-        abi: DELEGATE_7702_ABI,
-        data: log.data,
-        topics: log.topics,
-      });
-      if (decoded7702.eventName === "BountyInitializedAndCreated") {
-        return decoded7702.args.bountyId;
-      }
-    } catch {}
+
   }
   return 0n;
 }

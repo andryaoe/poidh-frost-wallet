@@ -210,7 +210,7 @@ export const DELEGATE_7702_ABI = [
       { name: "isOpenBounty", type: "bool" },
       { name: "bountyAmount", type: "uint256" },
     ],
-    outputs: [{ name: "bountyId", type: "uint256" }],
+    outputs: [],
   },
   {
     type: "function",
@@ -283,7 +283,6 @@ export const DELEGATE_7702_ABI = [
     inputs: [
       { name: "smartWalletOwner", type: "address", indexed: true },
       { name: "issuerAccount", type: "address", indexed: true },
-      { name: "bountyId", type: "uint256", indexed: true },
       { name: "isOpenBounty", type: "bool", indexed: false },
       { name: "amount", type: "uint256", indexed: false },
     ],
