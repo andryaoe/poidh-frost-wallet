@@ -1,0 +1,313 @@
+import { useCallback, useState } from "react";
+import { formatEther, type Hex } from "viem";
+import { useAccount, useSendTransaction, useSwitchChain } from "wagmi";
+import { base } from "wagmi/chains";
+import ActivityFeedTab from "./components/ActivityFeedTab";
+import BountyPreviewCard from "./components/BountyPreviewCard";
+import BridgeSettingsTab from "./components/BridgeSettingsTab";
+import FrostedDraftInput from "./components/FrostedDraftInput";
+import ManageBountiesTab from "./components/ManageBountiesTab";
+import {
+  DesktopSidebar,
+  MobileBottomNav,
+  type AppTab,
+} from "./components/ResponsiveNav";
+import WalletConnectBar, { type ActiveWalletState } from "./components/WalletConnectBar";
+import WalletShowcaseCards from "./components/WalletShowcaseCards";
+import { sendFromBuiltInSafe } from "./lib/builtInSafe";
+import {
+  basePublicClient,
+  calculateFundingRequiredWei,
+  createBountyViaCompanion,
+  saveTrackedBounty,
+  type TrackedBounty,
+} from "./lib/companion";
+import { resolvePoidhDraft } from "./lib/draftResolver";
+import {
+  EXAMPLE_DRAFT_URL,
+  POIDH_BASE,
+  THIS_BOUNTY_URL,
+  type BountyDraft,
+} from "./lib/poidh";
+
+export default function App() {
+  const { chainId } = useAccount();
+  const { switchChainAsync } = useSwitchChain();
+  const { sendTransactionAsync } = useSendTransaction();
+
+  const [tab, setTab] = useState<AppTab>("home");
+  const [draftUrl, setDraftUrl] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [stepMsg, setStepMsg] = useState<string | null>(null);
+  const [draft, setDraft] = useState<BountyDraft | null>(null);
+  const [gatewaySource, setGatewaySource] = useState("");
+  const [walletState, setWalletState] = useState<ActiveWalletState | null>(null);
+  const [createdResult, setCreatedResult] = useState<TrackedBounty | null>(null);
+
+  const handleWalletReady = useCallback((state: ActiveWalletState | null) => {
+    setWalletState(state);
+  }, []);
+
+  const handleLoadDraft = async (urlToLoad?: string) => {
+    const target = (urlToLoad ?? draftUrl).trim();
+    if (!target) return;
+    setLoading(true);
+    setError(null);
+    setCreatedResult(null);
+    try {
+      const res = await resolvePoidhDraft(target);
+      setDraft(res.draft);
+      setGatewaySource(res.gatewaySource);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load draft.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFundAndCreate = async () => {
+    if (!draft || !walletState) return;
+    setSubmitting(true);
+    setError(null);
+    setCreatedResult(null);
+
+    try {
+      const { companion, address: smartWalletAddress, mode, builtInSafe } = walletState;
+
+      if (mode === "wagmi" && chainId !== base.id) {
+        setStepMsg("Switching Smart Wallet network to Base...");
+        await switchChainAsync({ chainId: base.id });
+      }
+
+      setStepMsg("Checking Companion Bridge balance on Base...");
+      const { requiredTopUpWei } = await calculateFundingRequiredWei(
+        companion.operatorAddress,
+        draft.amountEth
+      );
+
+      let fundTxHash: Hex = "0x0000000000000000000000000000000000000000000000000000000000000000";
+      if (requiredTopUpWei > 0n) {
+        const ethDisplay = Number(formatEther(requiredTopUpWei)).toFixed(5);
+        if (mode === "built-in-safe" && builtInSafe) {
+          setStepMsg(`1/2 Executing Safe v1.4.1: funding ${ethDisplay} ETH to bridge...`);
+          fundTxHash = await sendFromBuiltInSafe({
+            safe: builtInSafe,
+            to: companion.operatorAddress,
+            value: requiredTopUpWei,
+          });
+        } else {
+          setStepMsg(`1/2 Confirm in Smart Wallet: send ${ethDisplay} ETH...`);
+          fundTxHash = await sendTransactionAsync({
+            to: companion.operatorAddress,
+            value: requiredTopUpWei,
+          });
+          setStepMsg(`1/2 Confirming on Base (Tx: ${fundTxHash.slice(0, 10)}...)`);
+          await basePublicClient.waitForTransactionReceipt({
+            hash: fundTxHash,
+            confirmations: 1,
+            pollingInterval: 2_000,
+            timeout: 45_000,
+          });
+        }
+      } else {
+        setStepMsg("Bridge balance ready, creating bounty on PoidhV3...");
+      }
+
+      const { txHash: createTxHash, bountyId } = await createBountyViaCompanion({
+        privateKey: companion.privateKey,
+        title: draft.title,
+        description: draft.description,
+        amountEth: draft.amountEth,
+        isOpenBounty: draft.isOpenBounty,
+        onStatus: setStepMsg,
+      });
+
+      const frontendId = String(bountyId + BigInt(POIDH_BASE.frontendOffset));
+      const tracked: TrackedBounty = {
+        bountyId: bountyId.toString(),
+        frontendId,
+        title: draft.title,
+        amountEth: draft.amountEth,
+        isOpenBounty: draft.isOpenBounty,
+        fundTxHash,
+        createTxHash,
+        createdAt: Date.now(),
+      };
+      saveTrackedBounty(smartWalletAddress, tracked);
+      setCreatedResult(tracked);
+      setStepMsg(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Transaction failed or cancelled.");
+      setStepMsg(null);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto flex min-h-screen max-w-6xl gap-5 px-4 pb-24 pt-4 md:py-6">
+      <DesktopSidebar activeTab={tab} onChange={setTab} walletState={walletState} />
+
+      <div className="flex min-w-0 flex-1 flex-col justify-between space-y-5">
+        <div className="space-y-5">
+          <header className="relative z-30 flex items-center justify-between gap-3 rounded-3xl border border-white/10 bg-[#10141b]/90 px-4 py-3 backdrop-blur">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-full border border-[#c8f53b]/40 bg-[#c8f53b]/15 text-base">
+                ❄️
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">
+                  {walletState ? walletState.label : "Welcome to"}
+                </div>
+                <div className="text-sm font-bold text-white">poidh.frost</div>
+              </div>
+            </div>
+
+            <WalletConnectBar onWalletReady={handleWalletReady} />
+          </header>
+
+          {tab === "home" && (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <div className="space-y-5 lg:col-span-5">
+                <WalletShowcaseCards
+                  walletState={walletState}
+                  onOpenManage={() => setTab("manage")}
+                />
+              </div>
+
+              <main className="space-y-4 rounded-3xl border border-white/10 bg-[#10141b]/90 p-5 backdrop-blur lg:col-span-7">
+                <div>
+                  <h1 className="text-lg font-bold text-white sm:text-xl">
+                    Fund Bounty from Draft
+                  </h1>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Paste a poidh draft URL and fund it directly from your Smart Wallet
+                    without modifying <span className="font-mono text-sky-300">PoidhV3</span>.
+                  </p>
+                </div>
+
+                <FrostedDraftInput
+                  value={draftUrl}
+                  onChange={setDraftUrl}
+                  onSubmit={() => handleLoadDraft()}
+                  loading={loading}
+                />
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftUrl(EXAMPLE_DRAFT_URL);
+                      handleLoadDraft(EXAMPLE_DRAFT_URL);
+                    }}
+                    className="rounded-full border border-[#c8f53b]/35 bg-[#c8f53b]/10 px-3 py-1 text-[11px] font-semibold text-[#d9f99d] hover:bg-[#c8f53b]/20"
+                  >
+                    Try Example Draft ↗
+                  </button>
+                  <a
+                    href="https://poidh.xyz/ideas"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] text-slate-300 hover:bg-white/10"
+                  >
+                    poidh.xyz/ideas ↗
+                  </a>
+                </div>
+
+                {error && (
+                  <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                    {error}
+                  </div>
+                )}
+
+                {stepMsg && (
+                  <div className="rounded-2xl border border-blue-400/30 bg-blue-500/15 px-3.5 py-2.5 text-xs text-blue-100">
+                    ⏳ {stepMsg}
+                  </div>
+                )}
+
+                {createdResult && (
+                  <div className="space-y-2 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 p-4 text-xs text-emerald-100">
+                    <div className="text-sm font-bold text-emerald-300">
+                      🎉 Bounty Created on Base!
+                    </div>
+                    <div>
+                      On-chain <b>#{createdResult.bountyId}</b> • poidh.xyz{" "}
+                      <b>#{createdResult.frontendId}</b>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setTab("manage")}
+                        className="rounded-full bg-[#c8f53b] px-3.5 py-1.5 font-bold text-slate-950"
+                      >
+                        Manage Bounty →
+                      </button>
+                      <a
+                        href={`https://poidh.xyz/base/bounty/${createdResult.frontendId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-full bg-emerald-600 px-3.5 py-1.5 font-semibold text-white"
+                      >
+                        poidh.xyz ↗
+                      </a>
+                      <a
+                        href={`${POIDH_BASE.explorerUrl}/tx/${createdResult.createTxHash}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="rounded-full border border-emerald-300/30 px-3 py-1.5 font-mono text-emerald-200"
+                      >
+                        BaseScan ↗
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                {draft && (
+                  <BountyPreviewCard
+                    draft={draft}
+                    gatewaySource={gatewaySource}
+                    onUpdateDraft={setDraft}
+                    onFundClick={handleFundAndCreate}
+                    isSubmitting={submitting}
+                    canFund={!!walletState}
+                  />
+                )}
+              </main>
+            </div>
+          )}
+
+          {tab === "manage" && <ManageBountiesTab walletState={walletState} />}
+
+          {tab === "activity" && (
+            <ActivityFeedTab
+              walletState={walletState}
+              onGoCreate={() => setTab("home")}
+            />
+          )}
+
+          {tab === "settings" && <BridgeSettingsTab walletState={walletState} />}
+        </div>
+
+        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4 text-[11px] text-slate-400">
+          <span>
+            Built for the{" "}
+            <a
+              href={THIS_BOUNTY_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="text-[#c8f53b] underline decoration-[#c8f53b]/40"
+            >
+              poidh Smart Wallet Bounty
+            </a>
+          </span>
+          <span className="font-mono">Base • Non-Custodial</span>
+        </footer>
+      </div>
+
+      <MobileBottomNav activeTab={tab} onChange={setTab} />
+    </div>
+  );
+}

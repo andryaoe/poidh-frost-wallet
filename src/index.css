@@ -1,0 +1,17 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body {
+  overflow-x: hidden;
+  max-width: 100%;
+}
+
+body {
+  background:
+    radial-gradient(circle at 12% 8%, rgba(190, 242, 100, 0.08), transparent 30%),
+    radial-gradient(circle at 85% 18%, rgba(56, 189, 248, 0.13), transparent 38%),
+    #080b0f;
+  min-height: 100vh;
+}
