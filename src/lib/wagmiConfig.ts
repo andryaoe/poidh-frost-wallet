@@ -4,16 +4,13 @@ import { coinbaseWallet, injected, walletConnect } from "wagmi/connectors";
 
 const customRpc = import.meta.env.VITE_BASE_RPC_URL;
 const wcProjectId = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID;
-const sameOriginRpc =
-  typeof window !== "undefined" && window.location.origin.startsWith("http")
-    ? `${window.location.origin}/api/rpc`
-    : "https://base-rpc.publicnode.com";
 
 export const baseTransport = fallback(
   [
     ...(customRpc ? [http(customRpc, { batch: false, retryCount: 0, timeout: 8_000 })] : []),
-    http(sameOriginRpc, { batch: false, retryCount: 1, timeout: 10_000 }),
-    http("https://base-rpc.publicnode.com", { batch: false, retryCount: 0, timeout: 7_000 }),
+    http("https://base-rpc.publicnode.com", { batch: false, retryCount: 1, timeout: 8_000 }),
+    http("https://mainnet.base.org", { batch: false, retryCount: 0, timeout: 8_000 }),
+    http("https://gateway.tenderly.co/public/base", { batch: false, retryCount: 0, timeout: 8_000 }),
   ],
   { rank: false }
 );
