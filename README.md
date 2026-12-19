@@ -5,7 +5,7 @@ Non-custodial, bytecode-aware smart wallet frontend for poidh on Base, supportin
 - Live App: https://poidh-frost-wallet.vercel.app
 - GitHub Repo: https://github.com/andryaoe/poidh-frost-wallet
 - Safe App Manifest: https://poidh-frost-wallet.vercel.app/manifest.json
-- Open Graph Card: https://poidh-frost-wallet.vercel.app/og-image.jpg
+- Open Graph Card: https://poidh-frost-wallet.vercel.app/og-image.png
 - Target Bounty: https://poidh.xyz/base/bounty/1608
 
 ## Live Contracts (Base Mainnet - 8453)

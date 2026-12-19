@@ -39,7 +39,7 @@ export const wagmiConfig = createConfig({
               name: "poidh.frost",
               description: "Non-custodial smart wallet frontend for poidh on Base",
               url: "https://poidh-frost-wallet.vercel.app",
-              icons: ["https://poidh-frost-wallet.vercel.app/og-image.jpg"],
+              icons: ["https://poidh-frost-wallet.vercel.app/og-image.png"],
             },
           }),
         ]
