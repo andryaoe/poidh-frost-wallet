@@ -43,14 +43,12 @@ function localPoidhApi(): Plugin {
               res.setHeader("Content-Type", "application/json");
               res.end(txt);
               return;
-            } catch {
-              // try next rpc
-            }
+            } catch {}
           }
 
           res.statusCode = 502;
           res.setHeader("Content-Type", "application/json");
-          res.end(JSON.stringify({ error: "All Base RPC endpoints busy. Retry shortly." }));
+          res.end(JSON.stringify({ error: "All Base RPC endpoints busy." }));
         } catch (err) {
           res.statusCode = 500;
           res.setHeader("Content-Type", "application/json");
@@ -87,13 +85,9 @@ function localPoidhApi(): Plugin {
                   res.setHeader("Content-Type", "application/json");
                   res.end(JSON.stringify({ cid, source: gw, draft: json }));
                   return;
-                } catch {
-                  // continue fallback
-                }
+                } catch {}
               }
-            } catch {
-              // next gateway
-            }
+            } catch {}
           }
 
           const pageRes = await fetch(`https://poidh.xyz/d/${cid}`, {
@@ -124,14 +118,6 @@ function localPoidhApi(): Plugin {
 export default defineConfig({
   plugins: [react(), localPoidhApi()],
   build: {
-    chunkSizeWarningLimit: 1200,
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes("node_modules/react")) return "vendor-react";
-          if (id.includes("node_modules")) return "vendor-web3";
-        },
-      },
-    },
+    chunkSizeWarningLimit: 2000,
   },
 });
