@@ -6,6 +6,16 @@ import { wagmiConfig } from "./lib/wagmiConfig";
 import App from "./App";
 import "./index.css";
 
+// Bersihkan cache WalletConnect lama jika masih menyimpan URL relatif /api/rpc
+try {
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith("wc@2") && localStorage.getItem(k)?.includes("/api/rpc")) {
+      localStorage.removeItem(k);
+    }
+  }
+} catch {}
+
 const queryClient = new QueryClient();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
