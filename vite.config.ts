@@ -123,4 +123,17 @@ function localPoidhApi(): Plugin {
 
 export default defineConfig({
   plugins: [react(), localPoidhApi()],
+  build: {
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/react")) return "vendor-react";
+          if (id.includes("node_modules/viem") || id.includes("node_modules/wagmi")) return "vendor-web3";
+          if (id.includes("node_modules/@walletconnect") || id.includes("node_modules/@reown")) return "vendor-wc";
+          if (id.includes("node_modules/@coinbase")) return "vendor-cb";
+        },
+      },
+    },
+  },
 });

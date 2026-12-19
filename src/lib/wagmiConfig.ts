@@ -26,13 +26,18 @@ export const wagmiConfig = createConfig({
   connectors: [
     coinbaseWallet({
       appName: "poidh.frost",
-      preference: "smartWalletOnly",
+      preference: "all",
     }),
     ...(wcProjectId
       ? [
           walletConnect({
             projectId: wcProjectId,
             showQrModal: true,
+            qrModalOptions: {
+              themeVariables: {
+                "--wcm-z-index": "9999",
+              },
+            },
             metadata: {
               name: "poidh.frost",
               description: "Non-custodial smart wallet frontend for poidh on Base",

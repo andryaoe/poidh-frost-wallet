@@ -83,7 +83,6 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
     []
   );
 
-  // HANYA jalan 1x saat alamat / mode berubah (ZERO infinite loop!)
   useEffect(() => {
     let cancelled = false;
 
@@ -175,15 +174,21 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
 
   const handleConnectConnector = async (connector: (typeof connectors)[number]) => {
     setConnectErr(null);
+    // Tutup modal kita dulu agar tidak menghalangi popup QR WalletConnect / Coinbase!
+    setMenuOpen(false);
     try {
       await connectAsync({ connector });
       setBuiltInSafe(null);
-      setMenuOpen(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to connect wallet.";
+      setMenuOpen(true);
       if (msg.toLowerCase().includes("timeout")) {
         setConnectErr(
-          "Connection timed out (ensure browser pop-ups are allowed, or choose Built-in Safe v1.4.1)."
+          "Connection timed out (ensure browser pop-ups are allowed, or use WalletConnect / Built-in Safe v1.4.1)."
+        );
+      } else if (msg.toLowerCase().includes("provider not found")) {
+        setConnectErr(
+          "No browser extension detected here. Use WalletConnect (QR / Mobile) or open this link inside your Wallet App browser."
         );
       } else {
         setConnectErr(msg);
@@ -217,9 +222,18 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
   };
 
   if (!activeAddress) {
+    const hasWindowEth =
+      typeof window !== "undefined" && Boolean((window as unknown as { ethereum?: unknown }).ethereum);
+
     const coinbaseConn = connectors.find((c) => c.id.toLowerCase().includes("coinbase"));
     const wcConn = connectors.find((c) => c.id.toLowerCase().includes("walletconnect"));
-    const otherConns = connectors.filter((c) => !c.id.toLowerCase().includes("coinbase") && !c.id.toLowerCase().includes("walletconnect"));
+    const otherConns = connectors.filter((c) => {
+      const id = c.id.toLowerCase();
+      if (id.includes("coinbase") || id.includes("walletconnect")) return false;
+      // Sembunyikan generic "injected" jika browser biasa tidak punya extension window.ethereum
+      if (c.id === "injected" && !hasWindowEth) return false;
+      return true;
+    });
 
     return (
       <>
@@ -247,7 +261,7 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
               >
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase tracking-wider text-sky-300">
-                    Connect Any Smart Wallet
+                    Connect Any Wallet
                   </span>
                   <button
                     type="button"
@@ -257,6 +271,24 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
                     ✕
                   </button>
                 </div>
+
+                {wcConn && (
+                  <button
+                    type="button"
+                    onClick={() => handleConnectConnector(wcConn)}
+                    className="flex w-full items-center justify-between rounded-2xl border border-sky-400/35 bg-sky-500/15 px-3.5 py-3 text-left text-xs font-semibold text-white hover:bg-sky-500/25"
+                  >
+                    <div>
+                      <div>🔗 WalletConnect (QR / Mobile)</div>
+                      <div className="mt-0.5 text-[10px] font-normal text-sky-200/80">
+                        Safe, MetaMask, Rainbow, Trust, Ambire (300+ Wallets)
+                      </div>
+                    </div>
+                    <span className="rounded bg-sky-400/20 px-1.5 py-0.5 text-[10px] text-sky-200">
+                      Universal
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -282,35 +314,13 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
                     className="flex w-full items-center justify-between rounded-2xl border border-blue-400/25 bg-blue-500/15 px-3.5 py-3 text-left text-xs font-semibold text-white hover:bg-blue-500/25"
                   >
                     <div>
-                      <div>🔵 Coinbase Smart Wallet</div>
+                      <div>🔵 Coinbase Wallet / Smart Wallet</div>
                       <div className="mt-0.5 text-[10px] font-normal text-blue-200/80">
-                        Passkey ERC-4337 (keys.coinbase.com)
+                        Passkey ERC-4337 or Coinbase EOA
                       </div>
                     </div>
-                    <span className="text-[10px] text-blue-300">Passkey</span>
+                    <span className="text-[10px] text-blue-300">All</span>
                   </button>
-                )}
-
-                {wcConn && (
-                  <button
-                    type="button"
-                    onClick={() => handleConnectConnector(wcConn)}
-                    className="flex w-full items-center justify-between rounded-2xl border border-sky-400/25 bg-sky-500/15 px-3.5 py-3 text-left text-xs font-semibold text-white hover:bg-sky-500/25"
-                  >
-                    <div>
-                      <div>🔗 WalletConnect (QR / Mobile)</div>
-                      <div className="mt-0.5 text-[10px] font-normal text-sky-200/80">
-                        Safe Wallet, Rainbow, Ambire, MetaMask Mobile
-                      </div>
-                    </div>
-                    <span className="text-[10px] text-sky-300">QR</span>
-                  </button>
-                )}
-
-                {!hasWalletConnect && (
-                  <div className="rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[10px] text-slate-400">
-                    Add <span className="font-mono text-slate-200">VITE_WALLETCONNECT_PROJECT_ID</span> in Vercel env to enable WalletConnect QR.
-                  </div>
                 )}
 
                 {otherConns.map((conn) => (
@@ -329,13 +339,19 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
                       <div>
                         <div>{conn.name}</div>
                         <div className="mt-0.5 text-[10px] font-normal text-slate-400">
-                          Auto-detects EIP-7702 / Safe / ERC-4337
+                          Auto-detects EIP-7702 / Safe / EOA
                         </div>
                       </div>
                     </div>
                     <span className="text-[10px] text-slate-400">EIP-6963</span>
                   </button>
                 ))}
+
+                {!hasWalletConnect && (
+                  <div className="rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-[10px] text-slate-400">
+                    Add <span className="font-mono text-slate-200">VITE_WALLETCONNECT_PROJECT_ID</span> in Vercel env for mobile/QR WalletConnect.
+                  </div>
+                )}
 
                 {connectErr && (
                   <div className="rounded-xl border border-amber-400/35 bg-amber-500/10 p-2.5 text-[11px] leading-relaxed text-amber-200">
