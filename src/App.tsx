@@ -284,6 +284,25 @@ export default function App() {
                   >
                     Try Example Draft ↗
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setCreatedResult(null);
+                      setGatewaySource("Custom User Input");
+                      setDraft({
+                        cid: "custom",
+                        sourceUrl: "https://poidh.xyz",
+                        title: "",
+                        description: "",
+                        amountEth: "0.001",
+                        isOpenBounty: false,
+                      });
+                    }}
+                    className="rounded-full border border-sky-400/35 bg-sky-500/10 px-3 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/20"
+                  >
+                    + Custom Blank Bounty
+                  </button>
                   <a
                     href="https://poidh.xyz/ideas"
                     target="_blank"

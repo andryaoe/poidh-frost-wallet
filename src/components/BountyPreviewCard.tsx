@@ -20,32 +20,76 @@ export default function BountyPreviewCard({
 }: BountyPreviewCardProps) {
   const amountNum = Number(draft.amountEth || "0");
   const isValidAmount = Number.isFinite(amountNum) && amountNum >= 0.001;
+  const isValidTitle = draft.title.trim().length > 0;
+  const isValidDesc = draft.description.trim().length > 0;
+  const isCustom = draft.cid === "custom";
 
   return (
-    <div className="rounded-2xl border border-white/15 bg-black/40 p-4 text-left backdrop-blur">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/25 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-300">
-            IPFS Draft Resolved
-          </span>
-          <h2 className="mt-2 text-lg font-bold text-white">{draft.title}</h2>
-        </div>
+    <div className="space-y-3.5 rounded-2xl border border-white/15 bg-black/40 p-4 text-left backdrop-blur">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/25 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-300">
+          {isCustom ? "Custom Bounty Draft" : "IPFS Draft Resolved (Editable)"}
+        </span>
 
-        <a
-          href={draft.sourceUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-[11px] text-sky-200 hover:bg-white/10"
-        >
-          {draft.cid.slice(0, 10)}... ↗
-        </a>
+        {!isCustom && (
+          <a
+            href={draft.sourceUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-[11px] text-sky-200 hover:bg-white/10"
+          >
+            {draft.cid.slice(0, 10)}... ↗
+          </a>
+        )}
       </div>
 
-      <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-slate-300">
-        {draft.description}
-      </p>
+      {/* Editable Bounty Title */}
+      <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3">
+        <label
+          htmlFor="bounty-title-edit"
+          className="block text-[11px] font-medium text-slate-400"
+        >
+          Bounty Title (Editable)
+        </label>
+        <input
+          id="bounty-title-edit"
+          type="text"
+          value={draft.title}
+          onChange={(e) => onUpdateDraft({ ...draft, title: e.target.value })}
+          placeholder="Enter your custom bounty title..."
+          className="mt-1 w-full bg-transparent text-base font-bold text-white placeholder:text-slate-500 focus:outline-none"
+        />
+        {!isValidTitle && (
+          <p className="mt-1 text-[11px] text-rose-400">Title cannot be empty.</p>
+        )}
+      </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {/* Editable Bounty Description */}
+      <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3">
+        <label
+          htmlFor="bounty-desc-edit"
+          className="block text-[11px] font-medium text-slate-400"
+        >
+          Bounty Description (Editable)
+        </label>
+        <textarea
+          id="bounty-desc-edit"
+          rows={4}
+          value={draft.description}
+          onChange={(e) =>
+            onUpdateDraft({ ...draft, description: e.target.value })
+          }
+          placeholder="Describe what claimants need to submit..."
+          className="mt-1 w-full resize-y bg-transparent text-sm leading-relaxed text-slate-200 placeholder:text-slate-500 focus:outline-none"
+        />
+        {!isValidDesc && (
+          <p className="mt-1 text-[11px] text-rose-400">
+            Description cannot be empty.
+          </p>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3">
           <label className="block text-[11px] font-medium text-slate-400">
             Reward Amount (Base ETH • min {POIDH_BASE.minBountyEth})
@@ -101,15 +145,17 @@ export default function BountyPreviewCard({
         </div>
       </div>
 
-      <div className="mt-3 rounded-xl border border-sky-400/15 bg-sky-950/25 px-3 py-2 text-[11px] text-sky-200/80">
+      <div className="rounded-xl border border-sky-400/15 bg-sky-950/25 px-3 py-2 text-[11px] text-sky-200/80">
         Source: <span className="font-mono break-all">{gatewaySource}</span>
       </div>
 
       <button
         type="button"
-        disabled={!isValidAmount || isSubmitting || !canFund}
+        disabled={
+          !isValidAmount || !isValidTitle || !isValidDesc || isSubmitting || !canFund
+        }
         onClick={onFundClick}
-        className="mt-4 w-full rounded-xl bg-[#c8f53b] px-4 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-[#c8f53b]/20 transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40"
+        className="w-full rounded-xl bg-[#c8f53b] px-4 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-[#c8f53b]/20 transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40"
       >
         {!canFund
           ? "Connect Smart Wallet Above to Fund"
