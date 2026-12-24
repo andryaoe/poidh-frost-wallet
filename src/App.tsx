@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { decodeEventLog, formatEther, parseEther, type Hex } from "viem";
 import { useAccount, useSendTransaction, useSwitchChain, useWriteContract } from "wagmi";
 import { base } from "wagmi/chains";
@@ -49,6 +49,41 @@ export default function App() {
   const [gatewaySource, setGatewaySource] = useState("");
   const [walletState, setWalletState] = useState<ActiveWalletState | null>(null);
   const [createdResult, setCreatedResult] = useState<TrackedBounty | null>(null);
+
+
+  useEffect(() => {
+    const pathMatch = window.location.pathname.match(/^\/d\/(bafkrei[a-z0-9]+|Qm[1-9A-HJ-NP-Za-km-z]{44,})/i);
+    const params = new URLSearchParams(window.location.search);
+    const queryDraft = params.get("draft") || params.get("d") || "";
+    const target = pathMatch ? `https://poidh.xyz/d/${pathMatch[1]}` : queryDraft;
+    if (!target) return;
+
+    setTab("home");
+    setDraftUrl(target);
+    setLoading(true);
+    setError(null);
+    resolvePoidhDraft(target)
+      .then((res) => {
+        const next = { ...res.draft };
+        const qAmount = params.get("amount");
+        const qType = params.get("type");
+        const qTitle = params.get("title");
+        const qDesc = params.get("desc");
+        if (qAmount && Number(qAmount) >= 0.001) next.amountEth = qAmount;
+        if (qType === "open") next.isOpenBounty = true;
+        if (qType === "solo") next.isOpenBounty = false;
+        if (qTitle) next.title = qTitle;
+        if (qDesc) next.description = qDesc;
+        setDraft(next);
+        setGatewaySource(res.gatewaySource);
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Failed to load draft.");
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, []);
 
   const handleWalletReady = useCallback((state: ActiveWalletState | null) => {
     setWalletState(state);
@@ -239,14 +274,14 @@ export default function App() {
 
           {tab === "home" && (
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              <div className="space-y-5 lg:col-span-5">
+              <div className={`space-y-5 lg:col-span-5 ${draft || loading ? "order-2 lg:order-1" : ""}`}>
                 <WalletShowcaseCards
                   walletState={walletState}
                   onOpenManage={() => setTab("manage")}
                 />
               </div>
 
-              <main className="space-y-4 rounded-3xl border border-white/10 bg-[#10141b]/90 p-5 backdrop-blur lg:col-span-7">
+              <main className={`space-y-4 rounded-3xl border border-white/10 bg-[#10141b]/90 p-5 backdrop-blur lg:col-span-7 ${draft || loading ? "order-1 lg:order-2" : ""}`}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h1 className="text-lg font-bold text-white sm:text-xl">

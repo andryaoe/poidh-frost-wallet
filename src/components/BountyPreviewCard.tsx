@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { BountyDraft } from "../lib/poidh";
 import { POIDH_BASE } from "../lib/poidh";
 
@@ -18,32 +19,57 @@ export default function BountyPreviewCard({
   isSubmitting = false,
   canFund = true,
 }: BountyPreviewCardProps) {
+  const [copiedLink, setCopiedLink] = useState(false);
+
   const amountNum = Number(draft.amountEth || "0");
   const isValidAmount = Number.isFinite(amountNum) && amountNum >= 0.001;
   const isValidTitle = draft.title.trim().length > 0;
   const isValidDesc = draft.description.trim().length > 0;
   const isCustom = draft.cid === "custom";
+  const formValid = isValidAmount && isValidTitle && isValidDesc;
+
+  const shareUrl =
+    typeof window !== "undefined" && !isCustom
+      ? `${window.location.origin}/d/${draft.cid}`
+      : "";
+
+  const handleCopyShareLink = async () => {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 1800);
+    } catch {}
+  };
 
   return (
     <div className="space-y-3.5 rounded-2xl border border-white/15 bg-black/40 p-4 text-left backdrop-blur">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/25 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-medium text-sky-300">
-          {isCustom ? "Custom Bounty Draft" : "IPFS Draft Resolved (Editable)"}
+          {isCustom ? "Custom Bounty Draft" : "IPFS Draft Ready (Editable)"}
         </span>
 
         {!isCustom && (
-          <a
-            href={draft.sourceUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-[11px] text-sky-200 hover:bg-white/10"
-          >
-            {draft.cid.slice(0, 10)}... ↗
-          </a>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleCopyShareLink}
+              className="rounded-lg border border-[#c8f53b]/30 bg-[#c8f53b]/10 px-2.5 py-1 text-[11px] font-semibold text-[#d9f99d] hover:bg-[#c8f53b]/20"
+            >
+              {copiedLink ? "✓ Link Copied!" : "Copy /d/ Link"}
+            </button>
+            <a
+              href={draft.sourceUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-[11px] text-sky-200 hover:bg-white/10"
+            >
+              {draft.cid.slice(0, 8)}... ↗
+            </a>
+          </div>
         )}
       </div>
 
-      {/* Editable Bounty Title */}
       <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3">
         <label
           htmlFor="bounty-title-edit"
@@ -64,7 +90,6 @@ export default function BountyPreviewCard({
         )}
       </div>
 
-      {/* Editable Bounty Description */}
       <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3">
         <label
           htmlFor="bounty-desc-edit"
@@ -149,20 +174,26 @@ export default function BountyPreviewCard({
         Source: <span className="font-mono break-all">{gatewaySource}</span>
       </div>
 
-      <button
-        type="button"
-        disabled={
-          !isValidAmount || !isValidTitle || !isValidDesc || isSubmitting || !canFund
-        }
-        onClick={onFundClick}
-        className="w-full rounded-xl bg-[#c8f53b] px-4 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-[#c8f53b]/20 transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        {!canFund
-          ? "Connect Smart Wallet Above to Fund"
-          : isSubmitting
-          ? "Executing Smart Wallet Bridge..."
-          : `Fund ${draft.amountEth} ETH & Create Bounty`}
-      </button>
+      {!canFund ? (
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("poidh:open-connect"))}
+          className="w-full rounded-xl bg-[#c8f53b] px-4 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-[#c8f53b]/25 transition hover:brightness-105"
+        >
+          Connect Smart Wallet to Fund ({draft.amountEth} ETH)
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={!formValid || isSubmitting}
+          onClick={onFundClick}
+          className="w-full rounded-xl bg-[#c8f53b] px-4 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-[#c8f53b]/20 transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {isSubmitting
+            ? "Executing Smart Wallet Bridge..."
+            : `Fund ${draft.amountEth} ETH & Create Bounty`}
+        </button>
+      )}
     </div>
   );
 }

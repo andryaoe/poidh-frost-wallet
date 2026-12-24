@@ -56,6 +56,15 @@ export default function WalletConnectBar({ onWalletReady }: WalletConnectBarProp
   const onWalletReadyRef = useRef(onWalletReady);
   onWalletReadyRef.current = onWalletReady;
 
+  useEffect(() => {
+    const openHandler = () => {
+      setConnectErr(null);
+      setMenuOpen(true);
+    };
+    window.addEventListener("poidh:open-connect", openHandler);
+    return () => window.removeEventListener("poidh:open-connect", openHandler);
+  }, []);
+
   const activeAddress: Address | undefined =
     builtInSafe?.safeAddress ?? (isConnected ? wagmiAddress : undefined);
   const activeMode: "built-in-safe" | "wagmi" | null = builtInSafe
