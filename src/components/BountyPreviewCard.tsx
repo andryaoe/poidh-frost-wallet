@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { BountyDraft } from "../lib/poidh";
 import { POIDH_BASE } from "../lib/poidh";
 
@@ -20,6 +20,11 @@ export default function BountyPreviewCard({
   canFund = true,
 }: BountyPreviewCardProps) {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [isEdited, setIsEdited] = useState(false);
+
+  useEffect(() => {
+    setIsEdited(false);
+  }, [draft.cid]);
 
   const amountNum = Number(draft.amountEth || "0");
   const isValidAmount = Number.isFinite(amountNum) && amountNum >= 0.001;
@@ -28,12 +33,28 @@ export default function BountyPreviewCard({
   const isCustom = draft.cid === "custom";
   const formValid = isValidAmount && isValidTitle && isValidDesc;
 
-  const shareUrl =
-    typeof window !== "undefined" && !isCustom
-      ? `${window.location.origin}/d/${draft.cid}`
-      : "";
+  const updateField = (patch: Partial<BountyDraft>) => {
+    setIsEdited(true);
+    onUpdateDraft({ ...draft, ...patch });
+  };
+
+  const buildShareUrl = () => {
+    if (typeof window === "undefined") return "";
+    const origin = window.location.origin;
+    if (!isCustom && !isEdited) {
+      return `${origin}/d/${draft.cid}`;
+    }
+    const params = new URLSearchParams();
+    if (draft.title.trim()) params.set("title", draft.title.trim());
+    if (draft.description.trim()) params.set("desc", draft.description.trim());
+    if (draft.amountEth) params.set("amount", draft.amountEth);
+    params.set("type", draft.isOpenBounty ? "open" : "solo");
+    const basePath = !isCustom ? `/d/${draft.cid}` : "/";
+    return `${origin}${basePath}?${params.toString()}`;
+  };
 
   const handleCopyShareLink = async () => {
+    const shareUrl = buildShareUrl();
     if (!shareUrl) return;
     try {
       await navigator.clipboard.writeText(shareUrl);
@@ -49,15 +70,16 @@ export default function BountyPreviewCard({
           {isCustom ? "Custom Bounty Draft" : "IPFS Draft Ready (Editable)"}
         </span>
 
-        {!isCustom && (
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleCopyShareLink}
-              className="rounded-lg border border-[#c8f53b]/30 bg-[#c8f53b]/10 px-2.5 py-1 text-[11px] font-semibold text-[#d9f99d] hover:bg-[#c8f53b]/20"
-            >
-              {copiedLink ? "✓ Link Copied!" : "Copy /d/ Link"}
-            </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleCopyShareLink}
+            disabled={!isValidTitle && !isValidDesc && isCustom}
+            className="rounded-lg border border-[#c8f53b]/35 bg-[#c8f53b]/15 px-2.5 py-1 text-[11px] font-semibold text-[#d9f99d] hover:bg-[#c8f53b]/25 disabled:opacity-40"
+          >
+            {copiedLink ? "✓ Share URL Copied!" : "Copy Shareable URL"}
+          </button>
+          {!isCustom && (
             <a
               href={draft.sourceUrl}
               target="_blank"
@@ -66,8 +88,8 @@ export default function BountyPreviewCard({
             >
               {draft.cid.slice(0, 8)}... ↗
             </a>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       <div className="rounded-xl border border-white/10 bg-slate-900/70 p-3">
@@ -81,7 +103,7 @@ export default function BountyPreviewCard({
           id="bounty-title-edit"
           type="text"
           value={draft.title}
-          onChange={(e) => onUpdateDraft({ ...draft, title: e.target.value })}
+          onChange={(e) => updateField({ title: e.target.value })}
           placeholder="Enter your custom bounty title..."
           className="mt-1 w-full bg-transparent text-base font-bold text-white placeholder:text-slate-500 focus:outline-none"
         />
@@ -101,9 +123,7 @@ export default function BountyPreviewCard({
           id="bounty-desc-edit"
           rows={4}
           value={draft.description}
-          onChange={(e) =>
-            onUpdateDraft({ ...draft, description: e.target.value })
-          }
+          onChange={(e) => updateField({ description: e.target.value })}
           placeholder="Describe what claimants need to submit..."
           className="mt-1 w-full resize-y bg-transparent text-sm leading-relaxed text-slate-200 placeholder:text-slate-500 focus:outline-none"
         />
@@ -125,9 +145,7 @@ export default function BountyPreviewCard({
               step="0.001"
               min="0.001"
               value={draft.amountEth}
-              onChange={(e) =>
-                onUpdateDraft({ ...draft, amountEth: e.target.value })
-              }
+              onChange={(e) => updateField({ amountEth: e.target.value })}
               className="w-full bg-transparent font-mono text-base font-semibold text-white focus:outline-none"
             />
             <span className="text-xs font-semibold text-[#c8f53b]">ETH</span>
@@ -146,7 +164,7 @@ export default function BountyPreviewCard({
           <div className="mt-1.5 flex gap-2">
             <button
               type="button"
-              onClick={() => onUpdateDraft({ ...draft, isOpenBounty: false })}
+              onClick={() => updateField({ isOpenBounty: false })}
               className={`flex-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                 !draft.isOpenBounty
                   ? "bg-[#c8f53b] text-slate-950"
@@ -157,7 +175,7 @@ export default function BountyPreviewCard({
             </button>
             <button
               type="button"
-              onClick={() => onUpdateDraft({ ...draft, isOpenBounty: true })}
+              onClick={() => updateField({ isOpenBounty: true })}
               className={`flex-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                 draft.isOpenBounty
                   ? "bg-[#c8f53b] text-slate-950"

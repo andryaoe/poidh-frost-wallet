@@ -50,13 +50,34 @@ export default function App() {
   const [walletState, setWalletState] = useState<ActiveWalletState | null>(null);
   const [createdResult, setCreatedResult] = useState<TrackedBounty | null>(null);
 
-
   useEffect(() => {
-    const pathMatch = window.location.pathname.match(/^\/d\/(bafkrei[a-z0-9]+|Qm[1-9A-HJ-NP-Za-km-z]{44,})/i);
+    const pathMatch = window.location.pathname.match(
+      /^\/d\/(bafkrei[a-z0-9]+|Qm[1-9A-HJ-NP-Za-km-z]{44,})/i
+    );
     const params = new URLSearchParams(window.location.search);
     const queryDraft = params.get("draft") || params.get("d") || "";
     const target = pathMatch ? `https://poidh.xyz/d/${pathMatch[1]}` : queryDraft;
-    if (!target) return;
+
+    const qAmount = params.get("amount");
+    const qType = params.get("type");
+    const qTitle = params.get("title");
+    const qDesc = params.get("desc");
+
+    if (!target) {
+      if (qTitle || qDesc || qAmount) {
+        setTab("home");
+        setGatewaySource("Shareable Prefilled URL");
+        setDraft({
+          cid: "custom",
+          sourceUrl: "https://poidh.xyz",
+          title: qTitle || "",
+          description: qDesc || "",
+          amountEth: qAmount && Number(qAmount) >= 0.001 ? qAmount : "0.001",
+          isOpenBounty: qType === "open",
+        });
+      }
+      return;
+    }
 
     setTab("home");
     setDraftUrl(target);
@@ -65,10 +86,6 @@ export default function App() {
     resolvePoidhDraft(target)
       .then((res) => {
         const next = { ...res.draft };
-        const qAmount = params.get("amount");
-        const qType = params.get("type");
-        const qTitle = params.get("title");
-        const qDesc = params.get("desc");
         if (qAmount && Number(qAmount) >= 0.001) next.amountEth = qAmount;
         if (qType === "open") next.isOpenBounty = true;
         if (qType === "solo") next.isOpenBounty = false;
@@ -120,7 +137,6 @@ export default function App() {
         await switchChainAsync({ chainId: base.id });
       }
 
-      // MODE A: DIRECT NATIVE (EIP-7702 Smart Account atau EOA) — tanpa perantara!
       if (strategy === "direct-native") {
         setStepMsg("Confirm bounty creation directly in your Wallet...");
         const createTxHash = await writeContractAsync({
@@ -138,6 +154,10 @@ export default function App() {
           pollingInterval: 2_000,
           timeout: 45_000,
         });
+
+        if (receipt.status !== "success") {
+          throw new Error(`Bounty transaction reverted on-chain (Tx: ${createTxHash}).`);
+        }
 
         let bountyId = 0n;
         for (const log of receipt.logs) {
@@ -174,8 +194,6 @@ export default function App() {
         return;
       }
 
-      // MODE B: CONTRACT SMART WALLET (Safe / Coinbase Smart Wallet / ERC-4337)
-      // Menggunakan EIP-7702 Owner-Bound Bridge agar Smart Wallet utama mengontrol on-chain!
       let bridge = walletState.companion;
       const alreadyUsed = await isBridgeAccountAlreadyUsed(bridge.operatorAddress);
       if (alreadyUsed) {
@@ -281,7 +299,11 @@ export default function App() {
                 />
               </div>
 
-              <main className={`space-y-4 rounded-3xl border border-white/10 bg-[#10141b]/90 p-5 backdrop-blur lg:col-span-7 ${draft || loading ? "order-1 lg:order-2" : ""}`}>
+              <main
+                className={`space-y-4 rounded-3xl border border-white/10 bg-[#10141b]/90 p-5 backdrop-blur lg:col-span-7 ${
+                  draft || loading ? "order-1 lg:order-2" : ""
+                }`}
+              >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h1 className="text-lg font-bold text-white sm:text-xl">
